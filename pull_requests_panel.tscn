@@ -137,7 +137,7 @@ layout_mode = 2
 theme_override_constants/separation = 8
 
 [node name="ProviderLabel" type="Label" parent="SettingsWindow/Margin/Content/ProviderRow" unique_id=917342609]
-custom_minimum_size = Vector2(96, 0)
+custom_minimum_size = Vector2(80, 0)
 layout_mode = 2
 size_flags_vertical = 4
 text = "Provider"
@@ -145,8 +145,10 @@ autowrap_mode = 3
 
 [node name="ProviderOption" type="OptionButton" parent="SettingsWindow/Margin/Content/ProviderRow" unique_id=917342610]
 unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
 layout_mode = 2
 size_flags_horizontal = 3
+clip_text = false
 selected = 0
 item_count = 2
 popup/item_0/text = "github"

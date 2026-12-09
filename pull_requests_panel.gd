@@ -84,6 +84,7 @@ func _ready() -> void:
 		_confirm_dialog.canceled.connect(_on_action_canceled)
 	_rebuild_branch_options()
 	_settings_button.icon = EditorInterface.get_editor_theme().get_icon(&"Tools", &"EditorIcons")
+	_fit_provider_option()
 	_apply_provider_config()
 	_last_settings_snapshot = _settings_snapshot()
 	# 编辑器设置里改了 provider / host / 路径 / 默认分支 / token，面板立刻跟上。
@@ -247,6 +248,50 @@ func _pr_noun() -> String:
 
 func _pr_noun_plural() -> String:
 	return "Merge Request" if _provider_name() == "GitLab" else "Pull Request"
+
+
+## provider 下拉：按最长项算出最小宽度，并把左右内边距加宽一点。
+## 主题里的 normal 内边距只有 8px，窄窗口下文字会紧贴边框；
+## 这里复制一份样式只给这个下拉用，不改全局主题，也不改配色。
+const _OPTION_EXTRA_PADDING := 8.0
+
+
+func _fit_provider_option() -> void:
+	if not is_instance_valid(_provider_option):
+		return
+	var font := _provider_option.get_theme_font("font")
+	var font_size := _provider_option.get_theme_font_size("font_size")
+	var widest := 0.0
+	for index in _provider_option.item_count:
+		var size := font.get_string_size(
+				_provider_option.get_item_text(index), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		widest = max(widest, size)
+	_widen_option_styleboxes()
+	var style := _provider_option.get_theme_stylebox("normal")
+	var padding := 0.0
+	if style != null:
+		padding = style.get_content_margin(SIDE_LEFT) + style.get_content_margin(SIDE_RIGHT)
+	var arrow := _provider_option.get_theme_icon("arrow")
+	var arrow_width := float(arrow.get_width()) if arrow != null else 0.0
+	var extra := _provider_option.get_theme_constant("h_separation")
+	var needed := int(ceil(widest + padding + arrow_width + extra * 2.0))
+	_provider_option.custom_minimum_size = Vector2(max(120, needed), 0)
+
+
+## 复制 normal / hover / pressed / focus 四个状态样式，左右各加一点内边距。
+func _widen_option_styleboxes() -> void:
+	for state in ["normal", "hover", "pressed", "focus", "disabled"]:
+		var original := _provider_option.get_theme_stylebox(state)
+		if original == null:
+			continue
+		var copy := original.duplicate() as StyleBox
+		if copy == null:
+			continue
+		copy.content_margin_left = original.get_content_margin(SIDE_LEFT) + _OPTION_EXTRA_PADDING
+		copy.content_margin_right = original.get_content_margin(SIDE_RIGHT) + _OPTION_EXTRA_PADDING
+		copy.content_margin_top = original.get_content_margin(SIDE_TOP)
+		copy.content_margin_bottom = original.get_content_margin(SIDE_BOTTOM)
+		_provider_option.add_theme_stylebox_override(state, copy)
 
 
 ## 工具栏「切到默认分支」按钮：tooltip 直接显示解析出的真实分支名。
