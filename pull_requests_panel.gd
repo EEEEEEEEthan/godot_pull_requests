@@ -34,11 +34,8 @@ const _PR_ROW_SCENE := preload("pr_row.tscn")
 @onready var _settings_window: Window = %SettingsWindow
 @onready var _provider_option: OptionButton = %ProviderOption
 @onready var _repo_edit: LineEdit = %RepoEdit
-@onready var _repo_hint: Label = %RepoHint
 @onready var _token_input: LineEdit = %TokenInput
 @onready var _token_link: LinkButton = %TokenLink
-@onready var _settings_hint: Label = %SettingsHint
-@onready var _provider_group_label: Label = %ProviderGroupLabel
 
 ## 交互锁定：确认框打开 / 切换、合并、关闭、Ready 进行中。列表刷新不占用这把锁。
 var _busy: bool = false
@@ -314,7 +311,6 @@ func _sync_settings_fields(config: Dictionary) -> void:
 	if is_instance_valid(_provider_option):
 		_provider_option.select(0 if provider == _Provider.PROVIDER_GITHUB else 1)
 	_fill_provider_fields(provider)
-	_update_settings_hint(config, provider)
 
 
 ## 用草稿两组 + 指定 provider 解析一次，拿到这一组最终会用的仓库与主机。
@@ -325,7 +321,7 @@ func _preview_group(provider: String) -> Dictionary:
 
 
 ## 把某一组的草稿值写进仓库地址与 token 输入框；另一组不受影响。
-## 仓库地址留空就用 origin，下面的 hint 写出解析出来的主机 / 路径。
+## 窗口只保留输入项与 token 链接，不再展示解析摘要。
 func _fill_provider_fields(provider: String) -> void:
 	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group())
 	var preview := _preview_group(provider)
@@ -333,24 +329,6 @@ func _fill_provider_fields(provider: String) -> void:
 	if is_instance_valid(_repo_edit):
 		_repo_edit.text = str(group.get("repo", ""))
 		_repo_edit.placeholder_text = "留空 = 用 origin"
-	if is_instance_valid(_repo_hint):
-		var project_path := str(preview.get("project_path", ""))
-		var site := str(preview.get("site", ""))
-		if project_path.is_empty():
-			_repo_hint.text = "还没有可用的仓库地址：可填 %s，或把 origin 指向它" % (
-				"owner/repo 或 https://host/owner/repo.git" if is_github else "group/project 或 https://host/group/project.git"
-			)
-		elif bool(preview.get("project_path_from_origin", false)):
-			_repo_hint.text = "跟 origin：%s · %s" % [
-				site if not site.is_empty() else ("api.github.com 默认" if is_github else "gitlab.com 默认"),
-				project_path,
-			]
-		else:
-			_repo_hint.text = "解析为：%s · %s%s" % [
-				site if not site.is_empty() else ("api.github.com 默认" if is_github else "gitlab.com 默认"),
-				project_path,
-				"" if str(preview.get("port", "")).is_empty() else "（端口 %s）" % str(preview.get("port", "")),
-			]
 	if is_instance_valid(_token_input):
 		_token_input.text = str(group.get("token", ""))
 		_token_input.placeholder_text = "留空则读环境变量 " + str(
@@ -361,41 +339,6 @@ func _fill_provider_fields(provider: String) -> void:
 				str(preview.get("site", "")),
 				str(preview.get("inferred", {}).get("site", "")))
 		_token_link.text = "生成 " + ("GitHub" if is_github else "GitLab") + " token"
-	if is_instance_valid(_provider_group_label):
-		_provider_group_label.text = "当前编辑：%s 一组（只这一组生效，另一组不动）" % (
-			"GitHub" if is_github else "GitLab")
-
-
-## 摘要行：显示生效 provider、解析到的仓库 / 主机 / 默认分支，以及另一组状态。
-func _update_settings_hint(config: Dictionary, provider: String) -> void:
-	if not is_instance_valid(_settings_hint):
-		return
-	var active := str(config.get("provider", provider))
-	var preview := _preview_group(provider)
-	var project_path := str(preview.get("project_path", ""))
-	var site := str(preview.get("site", ""))
-	var token_source := str(preview.get("token_source", ""))
-	var other := _Provider.other_provider(provider)
-	var preview_error := str(preview.get("error", ""))
-	var parts := PackedStringArray([
-		"生效中：%s；正在编辑：%s" % [
-			"GitHub" if active == _Provider.PROVIDER_GITHUB else "GitLab",
-			"GitHub" if provider == _Provider.PROVIDER_GITHUB else "GitLab",
-		],
-		"仓库：%s%s" % [
-			project_path if not project_path.is_empty() else "未解析",
-			"（来自 origin）" if bool(preview.get("project_path_from_origin", false)) else "",
-		],
-		"主机：%s" % (site if not site.is_empty() else "默认（GitHub api.github.com / GitLab gitlab.com）"),
-		"默认分支：%s" % (_default_branch if not _default_branch.is_empty() else "未解析（自动：API → symbolic-ref → remote show）"),
-		"token：%s" % (token_source if not token_source.is_empty() else "未配置（只能读公开数据）"),
-		"%s 一组：%s" % [
-			"GitHub" if other == _Provider.PROVIDER_GITHUB else "GitLab",
-			"已单独配置" if _Provider.has_group_values(_draft_groups, other) else "未配置",
-		],
-		preview_error if not preview_error.is_empty() else "两组键各自独立，互不串值",
-	])
-	_settings_hint.text = "\n".join(parts)
 
 
 ## 把仓库地址与 token 收进「正在编辑的那一组」的草稿。
@@ -737,11 +680,6 @@ func _set_default_branch(branch: String) -> void:
 		return
 	var provider := "github" if _api == null else str(_api.get("provider"))
 	_resolved_branches[provider + "|" + _project_path] = _default_branch
-	# 解析完就把设置窗口的摘要同步一下（摘要里要显示解析到的分支）。
-	if is_instance_valid(_settings_window) and _settings_window.visible:
-		_update_settings_hint(
-				_Provider.resolve(_read_origin_url(), _draft_settings()),
-				_draft_provider if not _draft_provider.is_empty() else provider)
 
 
 func _finish_refresh(result: Dictionary) -> void:
@@ -1297,7 +1235,6 @@ func _on_provider_selected(index: int) -> void:
 	_syncing_settings = false
 	_reload_api()
 	_fill_provider_fields(provider)
-	_update_settings_hint(_Provider.resolve(_read_origin_url(), _draft_settings()), provider)
 	# 上一轮刷新还没结束就作废它，免得旧 provider 的数据落到新列表上。
 	if _refreshing:
 		_refreshing = false

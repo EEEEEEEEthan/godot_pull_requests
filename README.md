@@ -70,12 +70,15 @@ ssh://git@gitlab.example.com:2222/group/proj.git      带端口的 ssh
 - 主机与端口来自 `repo` 里写的地址；`repo` 只写裸路径时沿用 `origin` 的主机。
 - 默认分支一律自动解析：先问 API 的 `default_branch`，失败退回
   `git symbolic-ref --short refs/remotes/origin/HEAD`，再退回 `git remote show origin` 的
-  `HEAD branch:` 行。设置面板与摘要里只展示解析结果，不提供手填。
+  `HEAD branch:` 行。只在 tooltip 里使用，不提供手填。
 
 ### 设置窗口 = 配置组切换器
 
 工具栏最右的**齿轮**打开设置窗口。窗口自适应尺寸：内容放在 `ScrollContainer` 里，
 窄窗口下可滚动、不会被裁切，`min_size` 不超过编辑器窗口。
+
+窗口只有五项：**Provider 下拉、仓库地址输入、token 输入、「生成 GitHub/GitLab token」链接、取消 / 保存并刷新**。
+不显示解析摘要（生效 provider、仓库、主机、默认分支、token 状态、另一组是否已配置）。
 
 - 顶部 **Provider 下拉就是配置组切换器**：一选中就立刻切到那一组的配置并重拉列表，不用点保存、也不用重开面板；
 - 窗口里只显示、只编辑**当前这一组**（仓库地址 + token）；

@@ -156,12 +156,6 @@ popup/item_0/id = 0
 popup/item_1/text = "gitlab"
 popup/item_1/id = 1
 
-[node name="ProviderGroupLabel" type="Label" parent="SettingsWindow/Margin/Content" unique_id=917342623]
-unique_name_in_owner = true
-layout_mode = 2
-text = "当前编辑：GitHub 一组设置（两组互不影响）"
-autowrap_mode = 3
-
 [node name="Scroll" type="ScrollContainer" parent="SettingsWindow/Margin/Content" unique_id=917342626]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -192,13 +186,6 @@ size_flags_horizontal = 3
 placeholder_text = "留空 = 用 origin"
 caret_blink = true
 
-[node name="RepoHint" type="Label" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342628]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-text = "可填 owner/repo、group/sub/project、https://host:port/group/project.git 或 git@host:group/project.git；留空则用 origin"
-autowrap_mode = 3
-
 [node name="TokenRow" type="HBoxContainer" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342633]
 layout_mode = 2
 theme_override_constants/separation = 8
@@ -223,17 +210,6 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "生成 token"
 underline = 1
-
-[node name="SettingsHint" type="Label" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342619]
-unique_name_in_owner = true
-layout_mode = 2
-text = "当前生效：GitHub
-仓库：未解析
-默认分支：未解析
-token：未配置（只能读公开数据）
-GitLab 一组：未配置
-两组设置互不串值；改任一处即生效"
-autowrap_mode = 3
 
 [node name="Buttons" type="HBoxContainer" parent="SettingsWindow/Margin/Content" unique_id=917342620]
 layout_mode = 2
