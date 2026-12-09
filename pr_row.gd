@@ -1,15 +1,14 @@
 @tool
 extends VBoxContainer
 
-## 单条 PR：先显示列表摘要，再自行异步补详情；合并/关闭/切换为图标，说明在 tooltip。
+## 单条 PR / MR：先显示列表摘要，再自行异步补详情；合并 / 关闭 / 切换为图标，说明在 tooltip。
+## 远端读写都交给面板挂的 provider 客户端（GitHub REST / GitLab REST），本行不碰命令行。
 
-signal merge_requested(pr: Dictionary)
-signal close_requested(pr: Dictionary)
-signal checkout_requested(pr: Dictionary)
+signal merge_requested(pull_request: Dictionary)
+signal close_requested(pull_request: Dictionary)
+signal checkout_requested(pull_request: Dictionary)
 signal link_opened(number: int)
-signal github_action_finished(ok: bool, message: String)
-
-const _DETAIL_FIELDS := "isDraft,mergeable,mergeStateStatus,reviewDecision,additions,deletions,changedFiles,author,body,statusCheckRollup"
+signal action_finished(ok: bool, message: String)
 
 var pull_request: Dictionary = {}:
 	set(value):
@@ -18,21 +17,16 @@ var pull_request: Dictionary = {}:
 			await ready
 		_begin_detail_fetch()
 
-var github_repository: String = ""
-var current_branch: String = ""
+## provider 客户端（github_api.gd / gitlab_api.gd），由面板注入。
+var api = null
+var current_branch := ""
 
 var _busy := false
 var _merge_blocked := false
 var _details_pending := false
 var _action_pending := false
 var _detail_token := 0
-var _detail_mutex := Mutex.new()
-var _detail_ready := false
-var _detail_payload: Dictionary = {}
-var _action_mutex := Mutex.new()
-var _action_ready := false
-var _action_payload: Dictionary = {}
-## 切换 Ready 失败时要还原的 isDraft；null 表示这次操作不是 Ready。
+## 切换 Ready 失败时要还原的 draft；null 表示这次操作不是 Ready。
 var _ready_revert_draft: Variant = null
 
 
@@ -44,40 +38,12 @@ func _process(delta: float) -> void:
 	if %Refreshing.visible:
 		%Refreshing.pivot_offset = %Refreshing.size * 0.5
 		%Refreshing.rotation -= delta * TAU
-	var ready := false
-	var payload: Dictionary = {}
-	_detail_mutex.lock()
-	if _detail_ready:
-		ready = true
-		_detail_ready = false
-		payload = _detail_payload
-	_detail_mutex.unlock()
-	if not ready:
-		if not %Refreshing.visible and not _action_pending:
-			set_process(false)
-		_take_action_result()
-		return
-	if int(payload.get("token", -1)) != _detail_token:
-		return
-	_details_pending = false
-	if bool(payload.get("ok", false)):
-		var parsed: Variant = JSON.parse_string(str(payload.get("output", "")))
-		if typeof(parsed) == TYPE_DICTIONARY:
-			for key in (parsed as Dictionary).keys():
-				if _action_pending and str(key) == "isDraft":
-					continue
-				pull_request[key] = (parsed as Dictionary)[key]
-		else:
-			pull_request["detail_error"] = "无法解析 PR 详情"
-	else:
-		pull_request["detail_error"] = str(payload.get("error", "详情加载失败"))
-	_apply_summary()
-	_detail_mutex.lock()
-	var still_pending := _detail_ready
-	_detail_mutex.unlock()
-	if not still_pending and not _action_pending:
+	if not _details_pending and not _action_pending:
 		set_process(false)
-	_take_action_result()
+
+
+func _still_alive() -> bool:
+	return is_instance_valid(self) and is_inside_tree()
 
 
 func set_busy(busy: bool) -> void:
@@ -87,8 +53,8 @@ func set_busy(busy: bool) -> void:
 	_apply_buttons()
 
 
-func show_pull_request(summary: Dictionary, repository: String, checked_out_branch: String = "") -> void:
-	github_repository = repository
+func show_pull_request(summary: Dictionary, provider_api: Node, checked_out_branch: String = "") -> void:
+	api = provider_api
 	current_branch = checked_out_branch
 	pull_request = summary
 
@@ -105,24 +71,6 @@ func request_close() -> void:
 	close_requested.emit(pull_request.duplicate(true))
 
 
-func merge_pull_request(merge_flag: String) -> void:
-	var number := int(pull_request.get("number", 0))
-	_begin_github_action(
-		PackedStringArray(["pr", "merge", str(number), merge_flag]),
-		"已合并 PR #%d" % number,
-		"gh pr merge 失败",
-	)
-
-
-func close_pull_request() -> void:
-	var number := int(pull_request.get("number", 0))
-	_begin_github_action(
-		PackedStringArray(["pr", "close", str(number)]),
-		"已关闭 PR #%d" % number,
-		"gh pr close 失败",
-	)
-
-
 func request_checkout() -> void:
 	if pull_request.is_empty():
 		return
@@ -135,13 +83,58 @@ func open_link() -> void:
 	link_opened.emit(int(pull_request.get("number", 0)))
 
 
-func _apply_summary() -> void:
+## 合并；返回 {ok, message}，由面板负责写状态并刷新列表。
+func merge_pull_request(merge_method: String) -> Dictionary:
 	var number := int(pull_request.get("number", 0))
-	var title := str(pull_request.get("title", ""))
-	var branch := str(pull_request.get("headRefName", ""))
+	if number <= 0 or api == null or _action_pending:
+		return {"ok": false, "message": "无法执行合并：缺少编号或客户端"}
+	_action_pending = true
+	_apply_summary()
+	var result: Dictionary = await api.merge_request(number, merge_method)
+	if not _still_alive():
+		return {"ok": false, "message": "行已卸载"}
+	_action_pending = false
+	_apply_summary()
+	var label := _display_id()
+	if bool(result.get("ok", false)):
+		return {"ok": true, "message": "已合并 %s「%s」" % [label, _title()]}
+	return {"ok": false, "message": "合并 %s 失败：%s" % [label, str(result.get("error", ""))]}
+
+
+func close_pull_request() -> Dictionary:
+	var number := int(pull_request.get("number", 0))
+	if number <= 0 or api == null or _action_pending:
+		return {"ok": false, "message": "无法执行关闭：缺少编号或客户端"}
+	_action_pending = true
+	_apply_summary()
+	var result: Dictionary = await api.close_request(number)
+	if not _still_alive():
+		return {"ok": false, "message": "行已卸载"}
+	_action_pending = false
+	_apply_summary()
+	var label := _display_id()
+	if bool(result.get("ok", false)):
+		return {"ok": true, "message": "已关闭 %s「%s」" % [label, _title()]}
+	return {"ok": false, "message": "关闭 %s 失败：%s" % [label, str(result.get("error", ""))]}
+
+
+func _display_id() -> String:
+	var display := str(pull_request.get("display_id", ""))
+	if not display.is_empty():
+		return display
+	return "#%d" % int(pull_request.get("number", 0))
+
+
+func _title() -> String:
+	return str(pull_request.get("title", ""))
+
+
+func _apply_summary() -> void:
+	var title := _title()
+	var branch := str(pull_request.get("head_branch", ""))
 	var url := str(pull_request.get("url", ""))
 	var checked_out := not branch.is_empty() and branch == current_branch
-	var label := "#%d  %s" % [number, title]
+	var label := "%s  %s" % [_display_id(), title]
 	if checked_out:
 		label = "▶ " + label
 	%TitleLink.text = label
@@ -156,7 +149,7 @@ func _apply_summary() -> void:
 		%TitleLink.remove_theme_color_override("font_hover_color")
 		%TitleLink.remove_theme_color_override("font_pressed_color")
 	%TitleLink.disabled = url.is_empty() or _busy
-	_merge_blocked = bool(pull_request.get("isDraft", false)) or _has_conflict()
+	_merge_blocked = bool(pull_request.get("draft", false)) or _has_conflict()
 	_apply_indicators()
 	_apply_buttons()
 	_apply_tooltips()
@@ -165,46 +158,33 @@ func _apply_summary() -> void:
 func _apply_indicators() -> void:
 	%Refreshing.visible = _details_pending or _action_pending
 	%Conflict.visible = not _details_pending and _has_conflict()
-	%CIFailed.visible = not _details_pending and _has_ci_failure()
-	if _details_pending:
+	%CIFailed.visible = not _details_pending and bool(pull_request.get("ci_failed", false))
+	if _details_pending or _action_pending:
 		set_process(true)
 
 
 func _has_conflict() -> bool:
 	if str(pull_request.get("mergeable", "")) == "CONFLICTING":
 		return true
-	return str(pull_request.get("mergeStateStatus", "")) == "DIRTY"
-
-
-func _has_ci_failure() -> bool:
-	var rollup: Variant = pull_request.get("statusCheckRollup", [])
-	if typeof(rollup) != TYPE_ARRAY:
-		return false
-	for check in rollup:
-		if typeof(check) != TYPE_DICTIONARY:
-			continue
-		var conclusion := str(check.get("conclusion", check.get("state", ""))).to_upper()
-		if conclusion in ["FAILURE", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "ERROR"]:
-			return true
-	return false
+	return str(pull_request.get("merge_state", "")) == "DIRTY"
 
 
 func _apply_buttons() -> void:
-	var draft_known := pull_request.has("isDraft")
-	%ReadyToggle.set_pressed_no_signal(draft_known and not bool(pull_request.get("isDraft", false)))
+	var draft_known := pull_request.has("draft")
+	%ReadyToggle.set_pressed_no_signal(draft_known and not bool(pull_request.get("draft", false)))
 	%ReadyToggle.disabled = _busy or _details_pending or _action_pending or not draft_known
 	%MergeButton.disabled = _busy or _merge_blocked or _details_pending or _action_pending
 	%CloseButton.disabled = _busy or _action_pending
-	var branch := str(pull_request.get("headRefName", ""))
+	var branch := str(pull_request.get("head_branch", ""))
 	%CheckoutButton.disabled = _busy or branch.is_empty()
 	%TitleLink.disabled = _busy or str(pull_request.get("url", "")).is_empty()
 
 
 func _apply_tooltips() -> void:
 	%TitleLink.tooltip_text = _detail_text()
-	if not pull_request.has("isDraft"):
+	if not pull_request.has("draft"):
 		%ReadyToggle.tooltip_text = "正在确认是不是草稿"
-	elif bool(pull_request.get("isDraft", false)):
+	elif bool(pull_request.get("draft", false)):
 		%ReadyToggle.tooltip_text = "草稿。打开后标为可审查"
 	else:
 		%ReadyToggle.tooltip_text = "可审查。关掉后回到草稿"
@@ -214,11 +194,9 @@ func _apply_tooltips() -> void:
 
 
 func _detail_text() -> String:
-	var number := int(pull_request.get("number", 0))
-	var title := str(pull_request.get("title", ""))
-	var head := str(pull_request.get("headRefName", ""))
-	var base := str(pull_request.get("baseRefName", ""))
-	var lines: PackedStringArray = ["#%d  %s" % [number, title]]
+	var head := str(pull_request.get("head_branch", ""))
+	var base := str(pull_request.get("base_branch", ""))
+	var lines: PackedStringArray = ["%s  %s" % [_display_id(), _title()]]
 	if not head.is_empty():
 		lines.append("%s → %s" % [head, base])
 	if _details_pending:
@@ -228,41 +206,36 @@ func _detail_text() -> String:
 	if not detail_error.is_empty():
 		lines.append(detail_error)
 		return "\n".join(lines)
-	if not pull_request.has("mergeable") and not pull_request.has("isDraft"):
+	if not pull_request.has("mergeable"):
 		return "\n".join(lines)
 	lines.append(_merge_status_text())
-	var review := str(pull_request.get("reviewDecision", ""))
+	var review := str(pull_request.get("review", ""))
 	if not review.is_empty():
 		lines.append("审查：%s" % _review_text(review))
 	if pull_request.has("additions"):
 		lines.append("变更：+%d  −%d，%d 个文件" % [
 			int(pull_request.get("additions", 0)),
 			int(pull_request.get("deletions", 0)),
-			int(pull_request.get("changedFiles", 0)),
+			int(pull_request.get("changed_files", 0)),
 		])
-	var author: Variant = pull_request.get("author", {})
-	if typeof(author) == TYPE_DICTIONARY:
-		var login := str((author as Dictionary).get("login", ""))
-		if not login.is_empty():
-			lines.append("作者：%s" % login)
+	var author := str(pull_request.get("author", ""))
+	if not author.is_empty():
+		lines.append("作者：%s" % author)
 	var body := str(pull_request.get("body", "")).strip_edges()
 	if not body.is_empty():
-		var excerpt := body.replace("\r", "")
-		if excerpt.length() > 160:
-			excerpt = excerpt.substr(0, 160) + "…"
-		lines.append(excerpt)
+		lines.append(body)
 	return "\n".join(lines)
 
 
 func _merge_status_text() -> String:
-	if bool(pull_request.get("isDraft", false)):
+	if bool(pull_request.get("draft", false)):
 		return "草稿，不能合并"
 	var mergeable := str(pull_request.get("mergeable", ""))
 	if mergeable == "CONFLICTING":
 		return "有合并冲突，不能合并"
 	if mergeable == "MERGEABLE":
 		return "可以合并"
-	var state := str(pull_request.get("mergeStateStatus", ""))
+	var state := str(pull_request.get("merge_state", ""))
 	if state.is_empty():
 		return "合并状态未知"
 	return "合并状态：%s" % state
@@ -280,102 +253,71 @@ func _review_text(review: String) -> String:
 			return review
 
 
+## Ready 开关：GitHub 走 GraphQL 两条 mutation，GitLab 改标题前缀；失败还原开关。
 func _on_ready_toggled(pressed: bool) -> void:
-	if pull_request.is_empty() or _action_pending or _details_pending or not pull_request.has("isDraft"):
+	if pull_request.is_empty() or _action_pending or _details_pending or not pull_request.has("draft"):
+		_apply_buttons()
+		return
+	if api == null:
 		_apply_buttons()
 		return
 	var number := int(pull_request.get("number", 0))
-	if number <= 0 or github_repository.is_empty():
+	if number <= 0:
 		_apply_buttons()
 		return
-	_ready_revert_draft = bool(pull_request.get("isDraft", false))
-	pull_request["isDraft"] = not pressed
-	var arguments := PackedStringArray(["pr", "ready", str(number)])
-	var success := "PR #%d 已可审查" % number
-	var failure := "标为可审查失败"
-	if not pressed:
-		arguments.append("--undo")
-		success = "PR #%d 已回到草稿" % number
-		failure = "改回草稿失败"
-	_begin_github_action(arguments, success, failure)
+	_ready_revert_draft = bool(pull_request.get("draft", false))
+	pull_request["draft"] = not pressed
+	_action_pending = true
+	_apply_summary()
+	var result: Dictionary = await api.set_draft(pull_request.duplicate(true), not pressed)
+	if not _still_alive():
+		return
+	_action_pending = false
+	if bool(result.get("ok", false)):
+		_ready_revert_draft = null
+		var updated: Variant = result.get("data", null)
+		if typeof(updated) == TYPE_DICTIONARY:
+			var changed: Dictionary = updated
+			if changed.has("draft"):
+				pull_request["draft"] = bool(changed["draft"])
+			if changed.has("title"):
+				pull_request["title"] = str(changed["title"])
+		_apply_summary()
+		action_finished.emit(true, "%s 已%s" % [
+			_display_id(),
+			"标为可审查" if pressed else "改回草稿",
+		])
+		return
+	pull_request["draft"] = bool(_ready_revert_draft)
+	_ready_revert_draft = null
+	_apply_summary()
+	action_finished.emit(false, "切换草稿状态失败：" + str(result.get("error", "")))
 
 
+## 拉到详情后覆盖列表摘要；token 变了就丢弃旧结果。
 func _begin_detail_fetch() -> void:
 	_detail_token += 1
 	var token := _detail_token
 	var number := int(pull_request.get("number", 0))
-	var repository := github_repository
 	pull_request.erase("detail_error")
-	_details_pending = number > 0 and not repository.is_empty()
+	_details_pending = number > 0 and api != null
 	_apply_summary()
 	if not _details_pending:
 		return
-	set_process(true)
-	WorkerThreadPool.add_task(func() -> void:
-		var output: Array = []
-		var exit_code := OS.execute("gh", PackedStringArray([
-			"-R", repository,
-			"pr", "view", str(number),
-			"--json", _DETAIL_FIELDS,
-		]), output, true)
-		if not is_instance_valid(self):
-			return
-		var joined := "\n".join(output).strip_edges()
-		var payload := {
-			"token": token,
-			"ok": exit_code == 0,
-			"output": joined,
-			"error": joined if not joined.is_empty() else "gh pr view 失败",
-		}
-		_detail_mutex.lock()
-		if token == _detail_token:
-			_detail_payload = payload
-			_detail_ready = true
-		_detail_mutex.unlock()
-	)
-
-
-func _begin_github_action(arguments: PackedStringArray, success_message: String, failure_message: String) -> void:
-	var number := int(pull_request.get("number", 0))
-	var repository := github_repository
-	if number <= 0 or repository.is_empty() or _action_pending:
-		github_action_finished.emit(false, "无法执行 GitHub 操作")
+	var result: Dictionary = await api.fetch_detail(number)
+	if not _still_alive() or token != _detail_token:
 		return
-	_action_pending = true
+	_details_pending = false
+	if bool(result.get("ok", false)):
+		var detail: Variant = result.get("data", null)
+		if typeof(detail) == TYPE_DICTIONARY:
+			for key in (detail as Dictionary).keys():
+				# 操作进行中不要用旧快照覆盖本地乐观改写的草稿状态。
+				if _action_pending and str(key) == "draft":
+					continue
+				pull_request[key] = (detail as Dictionary)[key]
+		else:
+			pull_request["detail_error"] = "无法解析详情"
+	else:
+		pull_request["detail_error"] = str(result.get("error", "详情加载失败"))
 	_apply_summary()
-	set_process(true)
-	WorkerThreadPool.add_task(func() -> void:
-		var output: Array = []
-		var command := PackedStringArray(["-R", repository])
-		command.append_array(arguments)
-		var exit_code := OS.execute("gh", command, output, true)
-		if not is_instance_valid(self):
-			return
-		var joined := "\n".join(output).strip_edges()
-		_action_mutex.lock()
-		_action_payload = {
-			"ok": exit_code == 0,
-			"message": success_message if exit_code == 0 else (failure_message + (": " + joined if not joined.is_empty() else "")),
-		}
-		_action_ready = true
-		_action_mutex.unlock()
-	)
-
-
-func _take_action_result() -> void:
-	var ready := false
-	var payload: Dictionary = {}
-	_action_mutex.lock()
-	if _action_ready:
-		ready = true
-		_action_ready = false
-		payload = _action_payload
-	_action_mutex.unlock()
-	if not ready:
-		return
-	_action_pending = false
-	if not bool(payload.get("ok", false)) and _ready_revert_draft != null:
-		pull_request["isDraft"] = bool(_ready_revert_draft)
-	_ready_revert_draft = null
-	_apply_summary()
-	github_action_finished.emit(bool(payload.get("ok", false)), str(payload.get("message", "")))

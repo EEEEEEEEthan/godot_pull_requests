@@ -1,20 +1,26 @@
 @tool
 extends VBoxContainer
 
-## Pull Requests 面板：列出 open PR，分支名可在浏览器打开，支持合并/关闭，以及分支下拉切换与对齐 PR head。
+## Pull Requests / Merge Requests 面板：列出 open PR（GitHub）或 MR（GitLab），
+## 标题可在浏览器打开，支持合并 / 关闭 / Ready 切换，以及分支下拉切换与对齐 PR head。
+##
+## 远端读写全走 REST（provider 由设置项 `pull_requests/provider` 决定，默认 github），
+## 不再依赖 `gh`。本地操作仍然只用 `git`。
+## 默认分支不再写死 master/main：先问 API 的 default_branch，失败再退回 git 命令。
 
 const _ACTION_CHECKOUT := "checkout"
 const _ACTION_MERGE := "merge"
 const _ACTION_CLOSE := "close"
-const _MERGE_FLAG_MERGE := "--merge"
-const _MERGE_FLAG_SQUASH := "--squash"
-const _MERGE_FLAG_REBASE := "--rebase"
 
 const _CHECKOUT_KIND_PR := "pr"
 const _CHECKOUT_KIND_BRANCH := "branch"
 ## UI 源标识；用中文避免与名为 local 的 remote 混组。
 const _SOURCE_LOCAL := "本地"
+const _REMOTE_ORIGIN := "origin"
 
+const _Provider := preload("pr_provider.gd")
+const _GitHubApi := preload("github_api.gd")
+const _GitLabApi := preload("gitlab_api.gd")
 const _PrRow := preload("pr_row.gd")
 const _PR_ROW_SCENE := preload("pr_row.tscn")
 
@@ -23,39 +29,65 @@ const _PR_ROW_SCENE := preload("pr_row.tscn")
 @onready var _list_container: VBoxContainer = %ListContainer
 @onready var _empty_label: Label = %EmptyLabel
 @onready var _confirm_dialog: ConfirmationDialog = %ConfirmDialog
+@onready var _default_branch_button: Button = %DefaultBranchButton
+@onready var _settings_button: Button = %SettingsButton
+@onready var _settings_window: Window = %SettingsWindow
+@onready var _provider_option: OptionButton = %ProviderOption
+@onready var _host_edit: LineEdit = %HostEdit
+@onready var _path_edit: LineEdit = %PathEdit
+@onready var _default_branch_edit: LineEdit = %DefaultBranchEdit
+@onready var _token_input: LineEdit = %TokenInput
+@onready var _token_link: LinkButton = %TokenLink
+@onready var _settings_hint: Label = %SettingsHint
 
-## 交互锁定：确认框打开 / 切换、合并、关闭进行中。列表刷新不占用这把锁。
+## 交互锁定：确认框打开 / 切换、合并、关闭、Ready 进行中。列表刷新不占用这把锁。
 var _busy: bool = false
 var _refreshing := false
 var _refresh_token := 0
-var _refresh_mutex := Mutex.new()
-var _refresh_ready := false
-var _refresh_payload: Dictionary = {}
 ## 插件卸载或面板退出时置位，阻止 await 后继续执行破坏性 git。
 var _cancelled: bool = false
 ## 待执行的统一操作（切换 / 合并 / 关闭），确认框确认后使用。
 var _pending_action: Dictionary = {}
-## 缓存从 origin 解析出的 GitHub owner/repo，供 gh -R 使用。
-var _cached_github_repo: String = ""
-## 缓存仓库允许的非交互合并策略（--merge / --squash / --rebase）。
-var _cached_merge_flag: String = ""
-## 重建 OptionButton 项时置位，避免 item_selected 误触发切换（select 本身不 emit，热重载/版本兜底）。
+## 重建 OptionButton 项时置位，避免 item_selected 误触发切换。
 var _suppress_branch_selected: bool = false
 var _external_reload_attempts := 0
+## 当前 provider 客户端（github_api.gd / gitlab_api.gd），随配置重建。
+var _api: Node = null
+## 解析出的仓库路径（GitHub: owner/repo，GitLab: group/project）。
+var _project_path := ""
+## 仓库真实默认分支；空串表示还没解析成功。
+var _default_branch := ""
+## 设置里手写的默认分支；非空时优先于 API / git 推断。
+var _pinned_default_branch := ""
+## 仓库允许的合并方式：merge / squash / rebase。
+var _merge_method := "merge"
+## 上次刷新失败时用的错误文案（避免重复弹同一个错）。
+var _last_error := ""
+## 上一次看到的 EditorSettings 快照，用来判断「编辑器设置里被改了」。
+var _last_settings_snapshot := ""
+## 面板自己在写 EditorSettings 时置位，避免 settings_changed 回调再触发一轮刷新。
+var _syncing_settings := false
 
 
 func _ready() -> void:
 	_cancelled = false
-	# PopupMenu 由 OptionButton 内部创建，不便放进 tscn；打开时再 rebuild，保证 refs 最新（不 fetch --all）。
 	var branch_popup := _branch_option.get_popup()
 	if not branch_popup.about_to_popup.is_connected(_on_branch_option_about_to_popup):
 		branch_popup.about_to_popup.connect(_on_branch_option_about_to_popup)
-	if not %ConfirmDialog.confirmed.is_connected(_on_action_confirmed):
-		%ConfirmDialog.confirmed.connect(_on_action_confirmed)
-	if not %ConfirmDialog.canceled.is_connected(_on_action_canceled):
-		%ConfirmDialog.canceled.connect(_on_action_canceled)
+	if not _confirm_dialog.confirmed.is_connected(_on_action_confirmed):
+		_confirm_dialog.confirmed.connect(_on_action_confirmed)
+	if not _confirm_dialog.canceled.is_connected(_on_action_canceled):
+		_confirm_dialog.canceled.connect(_on_action_canceled)
 	_rebuild_branch_options()
-	# 等进入场景树后再拉列表，避免 Dock 尚未挂载时发起外部进程。
+	_settings_button.icon = EditorInterface.get_editor_theme().get_icon(&"Tools", &"EditorIcons")
+	_apply_provider_config()
+	_last_settings_snapshot = _settings_snapshot()
+	# 编辑器设置里改了 provider / host / 路径 / 默认分支 / token，面板立刻跟上。
+	var settings := EditorInterface.get_editor_settings()
+	if settings != null and settings.has_signal("settings_changed"):
+		if not settings.is_connected("settings_changed", _on_editor_settings_changed):
+			settings.connect("settings_changed", _on_editor_settings_changed)
+	# 等进入场景树后再拉列表，避免 Dock 尚未挂载时发起网络请求。
 	call_deferred("_refresh_prs")
 
 
@@ -63,21 +95,8 @@ func _process(delta: float) -> void:
 	if _refreshing and is_instance_valid(%RefreshIcon):
 		%RefreshIcon.pivot_offset = %RefreshIcon.size * 0.5
 		%RefreshIcon.rotation -= delta * TAU
-	var ready := false
-	var payload: Dictionary = {}
-	_refresh_mutex.lock()
-	if _refresh_ready:
-		ready = true
-		_refresh_ready = false
-		payload = _refresh_payload
-	_refresh_mutex.unlock()
-	if not ready:
-		if not _refreshing:
-			set_process(false)
-		return
-	if int(payload.get("token", -1)) != _refresh_token or not _still_alive():
-		return
-	_finish_refresh(payload)
+	if not _refreshing:
+		set_process(false)
 
 
 func _exit_tree() -> void:
@@ -88,7 +107,9 @@ func _exit_tree() -> void:
 func cancel_operations() -> void:
 	_cancelled = true
 	_pending_action.clear()
-	if _confirm_dialog != null and is_instance_valid(_confirm_dialog):
+	if is_instance_valid(_settings_window) and _settings_window.visible:
+		_settings_window.hide()
+	if is_instance_valid(_confirm_dialog):
 		if _confirm_dialog.confirmed.is_connected(_on_action_confirmed):
 			_confirm_dialog.confirmed.disconnect(_on_action_confirmed)
 		if _confirm_dialog.canceled.is_connected(_on_action_canceled):
@@ -111,13 +132,18 @@ func _yield_ui() -> bool:
 
 func _sync_refresh_button() -> void:
 	var disabled := _busy or _refreshing
-	%RefreshButton.disabled = disabled
+	_refresh_button.disabled = disabled
+	_settings_button.disabled = _refreshing
 	%RefreshIcon.modulate = Color(1, 1, 1, 0.4 if disabled else 1.0)
 
 
 func _set_status(message: String, is_error: bool = false) -> void:
 	if is_error and not message.is_empty():
-		push_error(message)
+		if message != _last_error:
+			push_error(message)
+		_last_error = message
+	elif not is_error:
+		_last_error = ""
 
 
 func _set_busy(busy: bool) -> void:
@@ -130,7 +156,7 @@ func _set_busy(busy: bool) -> void:
 			_rebuild_branch_options()
 			if is_instance_valid(_branch_option):
 				_branch_option.disabled = false
-	%MasterButton.disabled = busy
+	_default_branch_button.disabled = busy
 	_sync_refresh_button()
 	if not is_instance_valid(_list_container):
 		return
@@ -144,6 +170,107 @@ func _set_busy(busy: bool) -> void:
 			# @tool 热重载后脚本身份可能对不上 as _PrRow，退回按方法调用。
 			child.call("set_busy", busy)
 
+
+# ---- provider 配置 ----
+
+## 读设置与 origin，重建 API 客户端，并同步工具栏文案。
+## 设置里手写的默认分支优先；否则先留空，等 API / git 解析。
+func _apply_provider_config() -> void:
+	var config := _Provider.resolve(_read_origin_url())
+	_project_path = str(config.get("project_path", ""))
+	var provider := str(config.get("provider", _Provider.DEFAULT_PROVIDER))
+	var host := str(config.get("host", ""))
+	var token := str(config.get("token", ""))
+	_api = _make_api(provider)
+	_api.name = "PullRequestsApi"
+	add_child(_api)
+	_api.configure(provider, host, _project_path, token)
+	_pinned_default_branch = str(config.get("default_branch", ""))
+	_default_branch = _pinned_default_branch
+	_merge_method = "merge"
+	_update_default_branch_button()
+	_sync_settings_fields(config)
+
+
+func _read_origin_url() -> String:
+	var result := _run_git(PackedStringArray(["remote", "get-url", _REMOTE_ORIGIN]))
+	if not bool(result["ok"]):
+		return ""
+	return str(result["output"]).strip_edges()
+
+
+func _make_api(provider: String) -> Node:
+	if provider == _Provider.PROVIDER_GITLAB:
+		return _GitLabApi.new()
+	return _GitHubApi.new()
+
+
+func _provider_name() -> String:
+	return "GitLab" if _api != null and str(_api.get("provider")) == _Provider.PROVIDER_GITLAB else "GitHub"
+
+
+func _pr_noun() -> String:
+	return "MR" if _provider_name() == "GitLab" else "PR"
+
+
+func _pr_noun_plural() -> String:
+	return "Merge Request" if _provider_name() == "GitLab" else "Pull Request"
+
+
+## 工具栏「切到默认分支」按钮：tooltip 直接显示解析出的真实分支名。
+func _update_default_branch_button() -> void:
+	if not is_instance_valid(_default_branch_button):
+		return
+	if _default_branch.is_empty():
+		_default_branch_button.tooltip_text = "切换到仓库默认分支（尚未解析到默认分支，点击后重试）"
+	else:
+		_default_branch_button.tooltip_text = "切换到默认分支 %s，并对齐 origin/%s" % [
+			_default_branch,
+			_default_branch,
+		]
+
+
+## 设置窗口回填：字段值与 EditorSettings 里的一致，只改占位提示表明「留空会怎样」。
+func _sync_settings_fields(config: Dictionary) -> void:
+	var inferred: Dictionary = config.get("inferred", {})
+	var provider := str(config.get("provider", _Provider.DEFAULT_PROVIDER))
+	if is_instance_valid(_provider_option):
+		_provider_option.select(0 if provider == _Provider.PROVIDER_GITHUB else 1)
+	if is_instance_valid(_host_edit):
+		_host_edit.text = str(config.get("host", ""))
+		_host_edit.placeholder_text = "留空则按 origin 推断：%s" % str(inferred.get("host", ""))
+	if is_instance_valid(_path_edit):
+		_path_edit.text = str(config.get("project_path", ""))
+		_path_edit.placeholder_text = "留空则按 origin 推断：%s" % str(inferred.get("project_path", ""))
+	if is_instance_valid(_default_branch_edit):
+		_default_branch_edit.text = str(config.get("default_branch", ""))
+		_default_branch_edit.placeholder_text = "留空则自动解析（当前：%s）" % (
+			_default_branch if not _default_branch.is_empty() else "未解析"
+		)
+	if is_instance_valid(_token_input):
+		var from_settings := str(config.get("token_source", "")) == "设置"
+		_token_input.text = str(config.get("token", "")) if from_settings else ""
+		var env_name := "GITLAB_TOKEN" if provider == _Provider.PROVIDER_GITLAB else "GITHUB_TOKEN"
+		_token_input.placeholder_text = "留空则读环境变量 " + env_name
+	if is_instance_valid(_token_link):
+		_token_link.uri = _Provider.token_page_url(
+				provider,
+				str(config.get("host", "")),
+				str(inferred.get("host", "")))
+		_token_link.text = "生成 " + ("GitLab" if provider == _Provider.PROVIDER_GITLAB else "GitHub") + " token"
+	if is_instance_valid(_settings_hint):
+		var source := str(config.get("token_source", ""))
+		var parts := PackedStringArray([
+			"provider：%s" % ("GitLab" if provider == _Provider.PROVIDER_GITLAB else "GitHub"),
+			"仓库：%s" % (_project_path if not _project_path.is_empty() else "未解析"),
+			"默认分支：%s" % (_default_branch if not _default_branch.is_empty() else "未解析"),
+			"token：%s" % (source if not source.is_empty() else "未配置（只能读公开数据）"),
+			"改任一处即生效，面板与编辑器设置双向同步",
+		])
+		_settings_hint.text = "\n".join(parts)
+
+
+# ---- git / 进程 ----
 
 func _project_dir() -> String:
 	return ProjectSettings.globalize_path("res://").rstrip("/").rstrip("\\")
@@ -180,123 +307,6 @@ func _run_git(arguments: PackedStringArray) -> Dictionary:
 	return _execute("git", args)
 
 
-## 从 origin URL 解析 owner/repo（支持 https / ssh / 带 token 的 URL）。
-func _parse_github_repo(remote_url: String) -> String:
-	var url := remote_url.strip_edges()
-	if url.is_empty():
-		return ""
-
-	# 去掉可选的 .git 后缀
-	if url.ends_with(".git"):
-		url = url.substr(0, url.length() - 4)
-
-	var marker := "github.com"
-	var idx := url.find(marker)
-	if idx < 0:
-		return ""
-
-	# https://...github.com/owner/repo、git@github.com:owner/repo、ssh://git@github.com/owner/repo
-	var after := url.substr(idx + marker.length())
-	after = after.lstrip("/:")
-	return _normalize_owner_repo(after)
-
-
-func _normalize_owner_repo(path: String) -> String:
-	var cleaned := path.strip_edges().trim_prefix("/").trim_suffix("/")
-	# 去掉查询串 / fragment
-	var cut := cleaned.find("?")
-	if cut >= 0:
-		cleaned = cleaned.substr(0, cut)
-	cut = cleaned.find("#")
-	if cut >= 0:
-		cleaned = cleaned.substr(0, cut)
-	var parts := cleaned.split("/")
-	if parts.size() < 2:
-		return ""
-	var owner := str(parts[0]).strip_edges()
-	var repo := str(parts[1]).strip_edges()
-	if owner.is_empty() or repo.is_empty():
-		return ""
-	if _has_newline(owner) or _has_newline(repo):
-		return ""
-	return owner + "/" + repo
-
-
-func _resolve_github_repo() -> String:
-	if not _cached_github_repo.is_empty():
-		return _cached_github_repo
-	var remote_result := _run_git(PackedStringArray(["remote", "get-url", "origin"]))
-	if not remote_result["ok"]:
-		return ""
-	_cached_github_repo = _parse_github_repo(str(remote_result["output"]))
-	return _cached_github_repo
-
-
-## gh ...；必须带 -R owner/repo，避免依赖进程 cwd。
-func _run_gh(arguments: PackedStringArray) -> Dictionary:
-	var repo := _resolve_github_repo()
-	if repo.is_empty():
-		return {
-			"ok": false,
-			"exit_code": -1,
-			"output": "",
-			"error": "无法从 origin 解析 GitHub 仓库（owner/repo），请确认远程为 GitHub",
-		}
-	var args := PackedStringArray(["-R", repo])
-	args.append_array(arguments)
-	return _execute("gh", args)
-
-
-## 执行一步 gh；失败时写状态并解锁。面板已卸载时返回 false。
-func _run_gh_step(arguments: PackedStringArray, failure_prefix: String) -> bool:
-	var result := _run_gh(arguments)
-	if not _still_alive():
-		return false
-	if not result["ok"]:
-		_set_status(failure_prefix + " 失败：" + str(result["error"]), true)
-		_set_busy(false)
-		return false
-	return true
-
-
-## 查询并缓存仓库允许的合并策略；优先 merge > squash > rebase。失败则默认 --merge。
-func _resolve_merge_flag() -> String:
-	if not _cached_merge_flag.is_empty():
-		return _cached_merge_flag
-
-	var result := _run_gh(PackedStringArray([
-		"repo", "view",
-		"--json", "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed",
-	]))
-	if not result["ok"]:
-		return _MERGE_FLAG_MERGE
-
-	var parsed: Variant = JSON.parse_string(str(result["output"]))
-	if typeof(parsed) != TYPE_DICTIONARY:
-		return _MERGE_FLAG_MERGE
-
-	var info: Dictionary = parsed
-	var flag := _MERGE_FLAG_MERGE
-	if bool(info.get("mergeCommitAllowed", false)):
-		flag = _MERGE_FLAG_MERGE
-	elif bool(info.get("squashMergeAllowed", false)):
-		flag = _MERGE_FLAG_SQUASH
-	elif bool(info.get("rebaseMergeAllowed", false)):
-		flag = _MERGE_FLAG_REBASE
-	_cached_merge_flag = flag
-	return flag
-
-
-func _merge_flag_label(flag: String) -> String:
-	match flag:
-		_MERGE_FLAG_SQUASH:
-			return "squash（压缩）"
-		_MERGE_FLAG_REBASE:
-			return "rebase（变基）"
-		_:
-			return "merge（合并提交）"
-
-
 func _clear_list_rows() -> void:
 	for child in _list_container.get_children():
 		if child == _empty_label:
@@ -319,7 +329,6 @@ func _read_current_branch_label() -> String:
 	var name := _read_current_local_branch()
 	if not name.is_empty():
 		return name
-
 	var short_sha := _run_git(PackedStringArray(["rev-parse", "--short", "HEAD"]))
 	if short_sha["ok"]:
 		var sha := str(short_sha["output"]).strip_edges()
@@ -438,7 +447,7 @@ func _fill_branch_options() -> void:
 		var local_branches: Array = grouped[_SOURCE_LOCAL]
 		has_local_match = local_branches.has(current_local)
 
-	# 游离 HEAD 或当前名对不上本地项：最前加禁用标签，供 OptionButton 显示（禁止手写 text）。
+	# 游离 HEAD 或当前名对不上本地项：最前加禁用标签，供 OptionButton 显示。
 	if not has_local_match:
 		_add_disabled_branch_item(_read_current_branch_label())
 
@@ -506,49 +515,81 @@ func _on_branch_item_selected(index: int) -> void:
 	_request_checkout(checkout)
 
 
+# ---- 列表刷新 ----
+
 func _refresh_prs() -> void:
 	if _refreshing or _cancelled or _busy:
 		return
-
+	if _api == null:
+		_apply_provider_config()
 	_refreshing = true
 	_refresh_token += 1
 	var token := _refresh_token
 	%RefreshIcon.rotation = 0.0
 	_sync_refresh_button()
 	set_process(true)
-	_set_status("正在加载 Pull Request…")
-	var repository := _resolve_github_repo()
-	if repository.is_empty():
+	if _project_path.is_empty():
 		_finish_refresh({
 			"token": token,
 			"ok": false,
-			"output": "",
-			"error": "无法从 origin 解析 GitHub 仓库（owner/repo），请确认远程为 GitHub",
+			"error": "无法从 origin 解析仓库路径，请检查远程地址或设置里的项目路径",
 		})
 		return
-	WorkerThreadPool.add_task(func() -> void:
-		var output: Array = []
-		var exit_code := OS.execute("gh", PackedStringArray([
-			"-R", repository,
-			"pr", "list",
-			"--state", "open",
-			"--json", "number,title,url,headRefName,baseRefName,state",
-			"--limit", "100",
-		]), output, true)
-		if not is_instance_valid(self):
+	await _load_repository_info()
+	if _cancelled or token != _refresh_token:
+		return
+	var result: Dictionary = await _api.list_open()
+	if not _still_alive() or token != _refresh_token:
+		return
+	result["token"] = token
+	_finish_refresh(result)
+
+
+## 默认分支与合并方式：只成功一次就缓存；失败不打断列表。
+func _load_repository_info() -> void:
+	if _api == null:
+		return
+	var result: Dictionary = await _api.fetch_repository_info()
+	if not _still_alive():
+		return
+	if bool(result.get("ok", false)):
+		var info: Dictionary = result.get("data", {})
+		var branch := str(info.get("default_branch", "")).strip_edges()
+		# 设置里手写了默认分支就以它为准，不被 API 覆盖。
+		if _pinned_default_branch.is_empty() and not branch.is_empty() and not _has_newline(branch):
+			_default_branch = branch
+		var method := str(info.get("merge_method", "merge"))
+		if method == "squash" or method == "rebase":
+			_merge_method = method
+		else:
+			_merge_method = "merge"
+		_update_default_branch_button()
+		return
+	# API 不可用（无 token / 网络 / 私有仓库）：退回 git 的本地推断。
+	_resolve_default_branch_from_git()
+
+
+## 兜底 1：origin/HEAD 的符号引用；兜底 2：`git remote show origin` 的 HEAD branch 行。
+func _resolve_default_branch_from_git() -> void:
+	if not _default_branch.is_empty():
+		return
+	var symbolic := _run_git(PackedStringArray([
+		"symbolic-ref",
+		"--short",
+		"refs/remotes/origin/HEAD",
+	]))
+	if symbolic["ok"]:
+		var from_ref := _Provider.default_branch_from_symbolic_ref(str(symbolic["output"]))
+		if not from_ref.is_empty():
+			_default_branch = from_ref
+			_update_default_branch_button()
 			return
-		var joined := "\n".join(output).strip_edges()
-		_refresh_mutex.lock()
-		if token == _refresh_token:
-			_refresh_payload = {
-				"token": token,
-				"ok": exit_code == 0,
-				"output": joined,
-				"error": joined if not joined.is_empty() else "gh pr list 失败",
-			}
-			_refresh_ready = true
-		_refresh_mutex.unlock()
-	)
+	var shown := _run_git(PackedStringArray(["remote", "show", _REMOTE_ORIGIN]))
+	if shown["ok"]:
+		var from_show := _Provider.default_branch_from_remote_show(str(shown["output"]))
+		if not from_show.is_empty():
+			_default_branch = from_show
+			_update_default_branch_button()
 
 
 func _finish_refresh(result: Dictionary) -> void:
@@ -559,36 +600,32 @@ func _finish_refresh(result: Dictionary) -> void:
 		_empty_label.text = "加载失败"
 		_empty_label.visible = true
 		_clear_list_rows()
-		_set_status("加载失败：" + str(result.get("error", "")), true)
+		_set_status("加载 %s 失败：%s" % [_pr_noun_plural(), str(result.get("error", ""))], true)
 		return
-	var parsed: Variant = JSON.parse_string(str(result.get("output", "")))
-	if typeof(parsed) != TYPE_ARRAY:
+	var data: Variant = result.get("data", null)
+	if typeof(data) != TYPE_ARRAY:
 		_empty_label.text = "解析失败"
 		_empty_label.visible = true
 		_clear_list_rows()
-		_set_status("无法解析 gh 输出为 JSON 数组", true)
+		_set_status("无法解析 %s 返回的 JSON 数组" % _provider_name(), true)
 		return
-	var open_prs: Array = []
-	for item in parsed:
-		if typeof(item) != TYPE_DICTIONARY:
-			continue
-		var pr: Dictionary = item
-		if str(pr.get("state", "")).to_upper() != "OPEN":
-			continue
-		open_prs.append(pr)
+	var open_prs: Array = data
 	_clear_list_rows()
 	if open_prs.is_empty():
-		_empty_label.text = "暂无打开的 Pull Request"
+		_empty_label.text = "暂无打开的 " + _pr_noun_plural()
 		_empty_label.visible = true
 		_set_status("")
 		return
 	_empty_label.visible = false
+	var checked_out_branch := _read_current_local_branch()
 	for pr in open_prs:
-		_make_pr_row(pr)
+		if typeof(pr) != TYPE_DICTIONARY:
+			continue
+		_make_pr_row(pr, checked_out_branch)
 	_set_status("")
 
 
-func _make_pr_row(pr: Dictionary) -> void:
+func _make_pr_row(pr: Dictionary, checked_out_branch: String) -> void:
 	var row := _PR_ROW_SCENE.instantiate() as _PrRow
 	if row == null:
 		push_error("无法实例化 PR 行场景 pr_row.tscn")
@@ -597,102 +634,99 @@ func _make_pr_row(pr: Dictionary) -> void:
 	row.close_requested.connect(_on_close_pr_pressed)
 	row.checkout_requested.connect(_on_checkout_pr_pressed)
 	row.link_opened.connect(_on_pr_link_pressed)
-	row.github_action_finished.connect(_on_row_github_action_finished)
+	row.action_finished.connect(_on_row_action_finished)
 	_list_container.add_child(row)
-	row.show_pull_request(pr, _cached_github_repo, _read_current_local_branch())
+	row.show_pull_request(pr, _api, checked_out_branch)
 
 
 func _on_pr_link_pressed(number: int) -> void:
 	if _busy or _cancelled:
 		return
-	_set_status("已在浏览器中打开 PR #%d" % number)
+	_set_status("已在浏览器中打开 %s #%d" % [_pr_noun(), number])
 
+
+# ---- 行按钮 → 确认框 ----
 
 func _on_checkout_pr_pressed(pr: Dictionary) -> void:
 	if _busy or _cancelled:
 		return
-
 	var number: int = int(pr.get("number", 0))
-	var title := str(pr.get("title", ""))
-	var branch := str(pr.get("headRefName", ""))
+	var branch := str(pr.get("head_branch", ""))
 	if number <= 0:
-		_set_status("无效的 PR 编号，无法切换", true)
+		_set_status("无效的 %s 编号，无法切换" % _pr_noun(), true)
 		return
 	if branch.is_empty():
-		_set_status("PR #%d 缺少分支名，无法切换" % number, true)
+		_set_status("%s #%d 缺少分支名，无法切换" % [_pr_noun(), number], true)
 		return
 	if _has_newline(branch):
-		_set_status("PR #%d 的分支名含换行，已拒绝切换" % number, true)
+		_set_status("%s #%d 的分支名含换行，已拒绝切换" % [_pr_noun(), number], true)
 		return
-
 	_request_checkout({
 		"kind": _CHECKOUT_KIND_PR,
 		"number": number,
-		"title": title,
+		"display_id": str(pr.get("display_id", "#%d" % number)),
+		"title": str(pr.get("title", "")),
 		"branch": branch,
+		"ref": _api.checkout_ref(number, branch) if _api != null else "",
 	})
 
 
 func _on_merge_pr_pressed(pr: Dictionary) -> void:
 	if _busy or _cancelled:
 		return
-
 	var number: int = int(pr.get("number", 0))
-	var title := str(pr.get("title", ""))
 	if number <= 0:
-		_set_status("无效的 PR 编号，无法合并", true)
+		_set_status("无效的 %s 编号，无法合并" % _pr_noun(), true)
 		return
-	if bool(pr.get("isDraft", false)):
-		_set_status("草稿 PR 不能合并", true)
+	if bool(pr.get("draft", false)):
+		_set_status("草稿 %s 不能合并" % _pr_noun(), true)
 		return
 	if str(pr.get("mergeable", "")) == "CONFLICTING":
-		_set_status("此 PR 有合并冲突，无法合并", true)
+		_set_status("此 %s 有合并冲突，无法合并" % _pr_noun(), true)
 		return
-
-	var merge_flag := _resolve_merge_flag()
-	if merge_flag != _MERGE_FLAG_MERGE and merge_flag != _MERGE_FLAG_SQUASH and merge_flag != _MERGE_FLAG_REBASE:
-		merge_flag = _MERGE_FLAG_MERGE
-
 	_popup_pending_action({
 		"type": _ACTION_MERGE,
 		"number": number,
-		"title": title,
-		"merge_flag": merge_flag,
-		"base": str(pr.get("baseRefName", "")),
+		"display_id": str(pr.get("display_id", "#%d" % number)),
+		"title": str(pr.get("title", "")),
+		"base": str(pr.get("base_branch", "")),
 	})
 
 
 func _on_close_pr_pressed(pr: Dictionary) -> void:
 	if _busy or _cancelled:
 		return
-
 	var number: int = int(pr.get("number", 0))
-	var title := str(pr.get("title", ""))
 	if number <= 0:
-		_set_status("无效的 PR 编号，无法关闭", true)
+		_set_status("无效的 %s 编号，无法关闭" % _pr_noun(), true)
 		return
-
 	_popup_pending_action({
 		"type": _ACTION_CLOSE,
 		"number": number,
-		"title": title,
+		"display_id": str(pr.get("display_id", "#%d" % number)),
+		"title": str(pr.get("title", "")),
 	})
 
 
-func checkout_master() -> void:
+## 工具栏「默认分支」按钮：切到仓库真实默认分支（API 解析，git 兜底）。
+func checkout_default_branch() -> void:
 	if _busy or _cancelled or _refreshing:
+		return
+	if _default_branch.is_empty():
+		_resolve_default_branch_from_git()
+	if _default_branch.is_empty():
+		_set_status("还没解析到默认分支（可点刷新重试，或手动从下拉里选）", true)
 		return
 	_request_checkout({
 		"kind": _CHECKOUT_KIND_BRANCH,
-		"source": "origin",
-		"branch": "master",
+		"source": _REMOTE_ORIGIN,
+		"branch": _default_branch,
 	})
 
 
 func _request_checkout(checkout: Dictionary) -> void:
 	if _busy or _cancelled:
 		return
-
 	var action := checkout.duplicate(true)
 	action["type"] = _ACTION_CHECKOUT
 	_popup_pending_action(action)
@@ -702,21 +736,21 @@ func _request_checkout(checkout: Dictionary) -> void:
 func _popup_pending_action(action: Dictionary) -> void:
 	if _busy or _cancelled:
 		return
-
 	var action_type := str(action.get("type", ""))
 	if action_type == _ACTION_CHECKOUT:
 		var kind := str(action.get("kind", ""))
 		if kind == _CHECKOUT_KIND_PR:
-			var number: int = int(action.get("number", 0))
+			var display_id := str(action.get("display_id", ""))
 			var title := str(action.get("title", ""))
 			var branch := str(action.get("branch", ""))
+			var ref := str(action.get("ref", ""))
 			_confirm_dialog.title = "确认切换分支"
 			_confirm_dialog.ok_button_text = "丢弃并切换"
 			_confirm_dialog.dialog_text = (
-				"即将切换到 PR #" + str(number) + "「" + title + "」的分支：\n"
+				"即将切换到 %s「%s」的分支：\n" % [display_id, title]
 				+ branch
-				+ "\n\n将通过 pull/" + str(number) + "/head 对齐该 PR 的最新 head"
-				+ "（兼容 fork / 跨仓 PR）。\n\n"
+				+ "\n\n将通过 " + ref + " 对齐该 %s 的最新 head" % _pr_noun()
+				+ "（兼容 fork / 跨仓）。\n\n"
 				+ "警告：此操作会丢弃本地所有未提交的改动（含未跟踪文件），"
 				+ "并覆盖本地同名分支。\n\n"
 				+ "确定继续吗？"
@@ -751,36 +785,38 @@ func _popup_pending_action(action: Dictionary) -> void:
 			_set_status("未知的切换类型，已忽略", true)
 			return
 	elif action_type == _ACTION_MERGE:
-		var number: int = int(action.get("number", 0))
+		var display_id := str(action.get("display_id", ""))
 		var title := str(action.get("title", ""))
-		var merge_flag := str(action.get("merge_flag", _MERGE_FLAG_MERGE))
 		var base := str(action.get("base", ""))
+		var target_line := "" if base.is_empty() else ("到分支 " + base)
 		_confirm_dialog.title = "确认合并"
 		_confirm_dialog.ok_button_text = "合并"
-		var target_line := ""
-		if not base.is_empty():
-			target_line = "到分支 " + base
 		_confirm_dialog.dialog_text = (
-			"即将合并 PR #" + str(number) + "「" + title + "」" + target_line + "。\n"
-			+ "将使用 " + _merge_flag_label(merge_flag) + " 方式（" + merge_flag + "）。\n\n"
+			"即将合并 %s「%s」%s。\n" % [display_id, title, target_line]
+			+ "将使用 %s 方式（%s，来自仓库设置）。\n\n" % [_merge_method_label(), _merge_method]
 			+ "确定继续吗？"
 		)
 	elif action_type == _ACTION_CLOSE:
-		var number: int = int(action.get("number", 0))
-		var title := str(action.get("title", ""))
 		_confirm_dialog.title = "确认关闭"
 		_confirm_dialog.ok_button_text = "关闭"
 		_confirm_dialog.dialog_text = (
-			"即将关闭 PR #" + str(number) + "「" + title + "」。\n\n"
-			+ "确定继续吗？"
+			"即将关闭 %s「%s」。\n\n确定继续吗？" % [
+				str(action.get("display_id", "")),
+				str(action.get("title", "")),
+			]
 		)
 	else:
 		_set_status("未知的操作类型，已忽略", true)
 		return
-
 	_pending_action = action.duplicate(true)
 	_set_busy(true)
 	_confirm_dialog.popup_centered()
+
+
+func _merge_method_label() -> String:
+	if _api != null and _api.has_method("merge_method_label"):
+		return str(_api.call("merge_method_label", _merge_method))
+	return _merge_method
 
 
 func _on_action_canceled() -> void:
@@ -805,10 +841,8 @@ func _on_action_confirmed() -> void:
 		return
 	if _pending_action.is_empty():
 		return
-
 	var action := _pending_action.duplicate(true)
 	_pending_action.clear()
-
 	var action_type := str(action.get("type", ""))
 	if action_type == _ACTION_CHECKOUT:
 		var kind := str(action.get("kind", ""))
@@ -821,49 +855,96 @@ func _on_action_confirmed() -> void:
 			_set_busy(false)
 	elif action_type == _ACTION_MERGE:
 		_set_busy(false)
-		_start_row_github_action(action, true)
+		await _run_remote_action(action, true)
 	elif action_type == _ACTION_CLOSE:
 		_set_busy(false)
-		_start_row_github_action(action, false)
+		await _run_remote_action(action, false)
 	else:
 		_set_status("未知的操作类型，已取消", true)
 		_set_busy(false)
 
 
+# ---- 远端写入：合并 / 关闭 ----
+
+func _run_remote_action(action: Dictionary, merge: bool) -> void:
+	var number := int(action.get("number", 0))
+	var display_id := str(action.get("display_id", "#%d" % number))
+	var verb := "合并" if merge else "关闭"
+	var row := _find_row(number)
+	if row == null:
+		_set_status("找不到 %s，已取消%s" % [display_id, verb], true)
+		return
+	var result: Dictionary
+	if merge:
+		result = await row.merge_pull_request(_merge_method)
+	else:
+		result = await row.close_pull_request()
+	if not _still_alive():
+		return
+	_on_row_action_finished(bool(result.get("ok", false)), str(result.get("message", "")))
+
+
+func _find_row(number: int) -> Node:
+	for child in _list_container.get_children():
+		var row := child as _PrRow
+		if row == null:
+			continue
+		if int(row.pull_request.get("number", 0)) == number:
+			return row
+	return null
+
+
+func _on_row_action_finished(ok: bool, message: String) -> void:
+	if not _still_alive():
+		return
+	if not ok:
+		_set_status(message, true)
+		_refresh_prs()
+		return
+	_set_status(message)
+	_refresh_prs()
+
+
+# ---- 本地破坏性操作 ----
+
+## PR / MR head 对齐：GitHub 用 pull/<n>/head，GitLab 用 refs/merge-requests/<n>/head。
 func _execute_pr_checkout(checkout: Dictionary) -> void:
 	var number: int = int(checkout.get("number", 0))
 	var branch := str(checkout.get("branch", ""))
+	var ref := str(checkout.get("ref", ""))
 	if number <= 0:
-		_set_status("无效的 PR 编号，已取消切换", true)
+		_set_status("无效的编号，已取消切换", true)
 		_set_busy(false)
 		return
-	if branch.is_empty() or _has_newline(branch):
+	if branch.is_empty() or _has_newline(branch) or _has_newline(ref):
 		_set_status("分支名无效，已取消切换", true)
 		_set_busy(false)
 		return
-
-	_set_status("正在对齐 PR #" + str(number) + " 的 head…")
+	if ref.is_empty():
+		_set_status("无法确定该 %s 的 head ref，已取消切换" % _pr_noun(), true)
+		_set_busy(false)
+		return
+	_set_status("正在对齐 %s 的 head…" % str(checkout.get("display_id", "#%d" % number)))
 	if not await _yield_ui():
 		return
-
-	var pull_ref := "pull/%d/head" % number
 	if not await _run_git_step(
-			PackedStringArray(["fetch", "origin", pull_ref]),
-			"git fetch " + pull_ref,
+			PackedStringArray(["fetch", _REMOTE_ORIGIN, ref]),
+			"git fetch " + ref,
 	):
 		return
 	if not await _run_destructive_workspace_clean():
 		return
-
 	if not await _run_git_step(
 			PackedStringArray(["checkout", "-B", branch, "FETCH_HEAD"]),
 			"git checkout",
 	):
 		return
-
 	_finish_checkout_success(
-		"已切换到 PR #" + str(number) + " 分支：" + branch
-		+ "（已对齐 pull/" + str(number) + "/head）"
+		"已切换到 %s 分支：%s（已对齐 %s）" % [
+			str(checkout.get("display_id", "#%d" % number)),
+			branch,
+			ref,
+		]
 	)
 
 
@@ -878,11 +959,9 @@ func _execute_branch_checkout(checkout: Dictionary) -> void:
 		_set_status("分支名或远程名含换行，已取消切换", true)
 		_set_busy(false)
 		return
-
 	_set_status("正在切换到 %s / %s…" % [source, branch])
 	if not await _yield_ui():
 		return
-
 	if source == _SOURCE_LOCAL:
 		if not await _run_destructive_workspace_clean():
 			return
@@ -905,43 +984,7 @@ func _execute_branch_checkout(checkout: Dictionary) -> void:
 				"git checkout",
 		):
 			return
-
 	_finish_checkout_success("已切换到分支：%s / %s" % [source, branch])
-
-
-func _start_row_github_action(action: Dictionary, merge: bool) -> void:
-	var number := int(action.get("number", 0))
-	var row := _find_row(number)
-	if row == null:
-		_set_status("找不到 PR #%d" % number, true)
-		return
-	if merge:
-		var merge_flag := str(action.get("merge_flag", _MERGE_FLAG_MERGE))
-		if merge_flag != _MERGE_FLAG_MERGE and merge_flag != _MERGE_FLAG_SQUASH and merge_flag != _MERGE_FLAG_REBASE:
-			merge_flag = _MERGE_FLAG_MERGE
-		row.merge_pull_request(merge_flag)
-	else:
-		row.close_pull_request()
-
-
-func _find_row(number: int) -> Node:
-	for child in _list_container.get_children():
-		var row := child as _PrRow
-		if row == null:
-			continue
-		if int(row.pull_request.get("number", 0)) == number:
-			return row
-	return null
-
-
-func _on_row_github_action_finished(ok: bool, message: String) -> void:
-	if not _still_alive():
-		return
-	if not ok:
-		_set_status(message, true)
-		return
-	_set_status(message)
-	_refresh_prs()
 
 
 ## reset --hard + clean -fd；任一步失败则解锁并返回 false。
@@ -973,7 +1016,6 @@ func _finish_checkout_success(message: String) -> void:
 	var fs := EditorInterface.get_resource_filesystem()
 	if fs != null:
 		fs.scan()
-
 	_rebuild_branch_options()
 	_set_status(message)
 	_set_busy(false)
@@ -995,7 +1037,7 @@ func _poll_external_reload() -> void:
 
 func _confirm_external_reload(node: Node) -> bool:
 	var confirmed_dialog := false
-	if node is ConfirmationDialog and node != %ConfirmDialog:
+	if node is ConfirmationDialog and node != _confirm_dialog:
 		var dialog := node as ConfirmationDialog
 		var ok_button := dialog.get_ok_button()
 		var ok_text := ok_button.text if ok_button != null else ""
@@ -1014,3 +1056,90 @@ func _confirm_external_reload(node: Node) -> bool:
 		if _confirm_external_reload(child):
 			confirmed_dialog = true
 	return confirmed_dialog
+
+
+# ---- 设置窗口 ----
+
+## 点工具栏齿轮：先把 EditorSettings 里的当前值同步进面板字段，再打开窗口。
+func _on_settings_pressed() -> void:
+	if _cancelled:
+		return
+	_sync_settings_fields(_Provider.resolve(_read_origin_url()))
+	if is_instance_valid(_settings_window):
+		_settings_window.popup_centered()
+
+
+## 保存：五项一起写进 EditorSettings，然后重建客户端并刷新。
+## 本版 EditorSettings 没有 save()，值由编辑器自己定期落盘，这里只写内存并立即生效。
+func _on_token_save_pressed() -> void:
+	var settings := EditorInterface.get_editor_settings()
+	var provider := _Provider.PROVIDER_GITLAB if _provider_option.selected == 1 else _Provider.PROVIDER_GITHUB
+	_syncing_settings = true
+	settings.set_setting(_Provider.SETTING_PROVIDER, provider)
+	settings.set_setting(_Provider.SETTING_HOST, _host_edit.text.strip_edges())
+	settings.set_setting(_Provider.SETTING_PROJECT_PATH, _path_edit.text.strip_edges())
+	settings.set_setting(_Provider.SETTING_DEFAULT_BRANCH, _default_branch_edit.text.strip_edges())
+	settings.set_setting(_Provider.SETTING_TOKEN, _token_input.text.strip_edges())
+	_syncing_settings = false
+	_settings_window.hide()
+	_reload_api()
+	_refresh_prs()
+	_set_status("已保存设置（%s）" % _provider_name())
+
+
+func _on_settings_canceled() -> void:
+	if is_instance_valid(_settings_window):
+		_settings_window.hide()
+
+
+## 面板里切 provider：立刻把下拉值写进设置并重建客户端，host/token/默认分支提示跟着变；
+## 用户正在填的字段内容保留，不会被设置里的旧值覆盖。
+func _on_provider_selected(_index: int) -> void:
+	var settings := EditorInterface.get_editor_settings()
+	var provider := _Provider.PROVIDER_GITLAB if _provider_option.selected == 1 else _Provider.PROVIDER_GITHUB
+	var typed := {
+		"host": _host_edit.text,
+		"project_path": _path_edit.text,
+		"default_branch": _default_branch_edit.text,
+		"token": _token_input.text,
+	}
+	# 面板自己写设置时不要被 settings_changed 再触发一次刷新。
+	_syncing_settings = true
+	settings.set_setting(_Provider.SETTING_PROVIDER, provider)
+	_syncing_settings = false
+	_reload_api()
+	_host_edit.text = str(typed["host"])
+	_path_edit.text = str(typed["project_path"])
+	_default_branch_edit.text = str(typed["default_branch"])
+	_token_input.text = str(typed["token"])
+	_refresh_prs()
+
+
+## 设置项在编辑器设置里被改动时，面板跟着重建（双向同步）。
+func _on_editor_settings_changed() -> void:
+	if _cancelled or _busy or _refreshing or _syncing_settings:
+		return
+	var snapshot := _settings_snapshot()
+	if snapshot == _last_settings_snapshot:
+		return
+	_last_settings_snapshot = snapshot
+	_reload_api()
+	_refresh_prs()
+
+
+func _settings_snapshot() -> String:
+	var settings := EditorInterface.get_editor_settings()
+	var parts := PackedStringArray()
+	for key in _Provider.SETTING_KEYS:
+		parts.append(str(settings.get_setting(key) if settings.has_setting(key) else ""))
+	return "|".join(parts)
+
+
+## 丢掉旧客户端，按当前设置重建一个。
+func _reload_api() -> void:
+	if _api != null and is_instance_valid(_api):
+		remove_child(_api)
+		_api.queue_free()
+		_api = null
+	_apply_provider_config()
+	_last_settings_snapshot = _settings_snapshot()
