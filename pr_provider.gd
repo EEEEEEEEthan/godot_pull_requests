@@ -3,15 +3,12 @@ extends RefCounted
 
 ## provider 配置解析：每个 provider 各有独立的一组设置，互不串值。
 ##
-## 每个 provider 只存两样东西：`repo`（一行仓库地址）与 `token`。
-## 键名形如 `pull_requests/github/repo`、`pull_requests/gitlab/token`；
-## 只有「当前用哪个 provider」是全局的（`pull_requests/provider`，默认 github）。
+## 每个 provider 只存 `token`，键名形如 `pull_requests/github/token`、
+## `pull_requests/gitlab/token`；只有「当前用哪个 provider」是全局的
+## （`pull_requests/provider`，默认 github）。
 ##
-## `repo` 既可以是 URL，也可以是裸路径：
-##   `EEEEEEthan/godot_pull_requests`、`ethan/zues`、
-##   `https://developer.coconut.is:3737/ethan/zues.git`、`git@host:group/proj.git`
-## scheme / host / 端口 / 项目路径全部从它解析；留空则用 origin。
-## host 与默认分支都不再单独存设置。
+## 仓库地址不再进设置：一律从 origin 远程解析，provider 也优先由 origin 推断。
+## 旧版本留下的 `repo` / `host` / `project_path` / `default_branch` 键会被直接删掉。
 ##
 ## 全是静态函数（无状态），方便 headless 直接跑测试。
 
@@ -23,10 +20,10 @@ const SETTING_PROVIDER := "pull_requests/provider"
 const PROVIDERS := [PROVIDER_GITHUB, PROVIDER_GITLAB]
 
 ## 每个 provider 各自一组，键名 = 组前缀 + "/" + 下面这些。
-const PROVIDER_KEYS := ["repo", "token"]
+const PROVIDER_KEYS := ["token"]
 
-## 旧版本用过的键；读到就迁移成 repo / 忽略，不报错。
-const LEGACY_KEYS := ["host", "project_path", "default_branch"]
+## 旧版本用过的键；启动时直接删掉，不报错。
+const LEGACY_KEYS := ["repo", "host", "project_path", "default_branch"]
 
 const SETTING_PROVIDER_HINT := "github,gitlab"
 const DEFAULT_PROVIDER := PROVIDER_GITHUB
@@ -65,7 +62,7 @@ static func setting_name(provider: String, key: String) -> String:
 
 ## 一组空值，字段与 PROVIDER_KEYS 一致。
 static func empty_group() -> Dictionary:
-	return {"repo": "", "token": ""}
+	return {"token": ""}
 
 
 ## 需要登记 / 快照的全部设置键名（全局 provider + 两组的 repo / token）。
@@ -187,9 +184,7 @@ static func provider_for_host(host: String) -> String:
 	return PROVIDER_GITLAB
 
 
-## 读全部设置：`provider` 是当前选中的，`groups` 是两组各自的值。
-## 旧版本留下的 host / project_path / default_branch 会被迁移（能拼成 repo 就拼）
-## 或直接忽略，不会报错。
+## 读全部设置：`provider` 是当前选中的，`groups` 是两组各自的值（只有 token）。
 static func read_settings() -> Dictionary:
 	var result := {"provider": "", "groups": {}}
 	for provider in PROVIDERS:
@@ -208,31 +203,10 @@ static func read_settings() -> Dictionary:
 			var setting := setting_name(name, str(key))
 			if settings.has_setting(setting):
 				group[key] = str(settings.get_setting(setting)).strip_edges()
-		if str(group.get("repo", "")).is_empty():
-			group["repo"] = legacy_repo_value(settings, name)
 	return result
 
 
-## 旧键迁移：`<group>/project_path` 直接当 repo；
-## 若还留着 `host`，拼成 `https://host/project_path` 才能保住原来的主机。
-static func legacy_repo_value(settings: EditorSettings, provider: String) -> String:
-	var path_key := setting_name(provider, "project_path")
-	var host_key := setting_name(provider, "host")
-	var legacy_path := ""
-	var legacy_host := ""
-	if settings.has_setting(path_key):
-		legacy_path = str(settings.get_setting(path_key)).strip_edges().trim_prefix("/").trim_suffix("/")
-	if settings.has_setting(host_key):
-		legacy_host = str(settings.get_setting(host_key)).strip_edges().trim_prefix("https://")
-		legacy_host = legacy_host.trim_prefix("http://").trim_suffix("/")
-	if legacy_path.is_empty():
-		return ""
-	if legacy_host.is_empty():
-		return legacy_path
-	return "https://" + legacy_host + "/" + legacy_path
-
-
-## 按当前 provider 解析出最终配置；只读当前 provider 那一组，另一组完全不参与。
+## 按当前 provider 解析出最终配置：仓库一律来自 origin，设置里只有 token。
 ## 返回 {provider, group, groups, repo, repo_kind, scheme, host, hostname, port, site,
 ##       project_path, project_path_from_origin, token, token_source, inferred,
 ##       origin_url, other_group_configured, error}。
@@ -248,39 +222,23 @@ static func resolve(origin_url: String, settings: Dictionary = {}) -> Dictionary
 	var groups: Dictionary = used.get("groups", {})
 	var group: Dictionary = groups.get(provider, empty_group())
 
-	var repo := str(group.get("repo", "")).strip_edges()
-	var parsed := parse_repo(repo)
-	var project_path := str(parsed.get("project_path", ""))
-	var scheme := str(parsed.get("scheme", ""))
-	var host := str(parsed.get("host", ""))
-	var hostname := str(parsed.get("hostname", ""))
-	var port := str(parsed.get("port", ""))
-	var site := str(parsed.get("site", ""))
+	var repo := origin_url.strip_edges()
+	var project_path := ""
+	var scheme := ""
+	var host := ""
+	var hostname := ""
+	var port := ""
+	var site := ""
 	var from_origin := false
-
-	if project_path.is_empty():
-		# 没填 repo（或填了但解析不出来）：退回 origin，但只有 origin 属于同一 provider 才用。
-		if str(origin.get("provider", "")) == provider:
-			project_path = str(origin.get("project_path", ""))
-			scheme = str(origin.get("scheme", ""))
-			host = str(origin.get("host", ""))
-			hostname = str(origin.get("hostname", ""))
-			port = str(origin.get("port", ""))
-			site = str(origin.get("site", ""))
-			from_origin = not project_path.is_empty()
-	elif str(parsed.get("kind", "")) == "path":
-		# 只给了 owner/repo 这种裸路径：主机要么来自 origin（同 provider），要么留空让客户端用默认。
-		scheme = ""
-		host = ""
-		hostname = ""
-		port = ""
-		site = ""
-		if str(origin.get("provider", "")) == provider:
-			scheme = str(origin.get("scheme", ""))
-			host = str(origin.get("host", ""))
-			hostname = str(origin.get("hostname", ""))
-			port = str(origin.get("port", ""))
-			site = str(origin.get("site", ""))
+	# 只有 origin 属于当前 provider 才用它的仓库路径；否则视为没配置。
+	if str(origin.get("provider", "")) == provider:
+		project_path = str(origin.get("project_path", ""))
+		scheme = str(origin.get("scheme", ""))
+		host = str(origin.get("host", ""))
+		hostname = str(origin.get("hostname", ""))
+		port = str(origin.get("port", ""))
+		site = str(origin.get("site", ""))
+		from_origin = not project_path.is_empty()
 
 	var token := str(group.get("token", "")).strip_edges()
 	var token_source := "" if token.is_empty() else "设置"
@@ -293,14 +251,14 @@ static func resolve(origin_url: String, settings: Dictionary = {}) -> Dictionary
 
 	var error := ""
 	if project_path.is_empty():
-		error = "还没有可用的 %s 仓库：请填一行仓库地址，或把 origin 指向它" % provider
+		error = "还没有可用的 %s 仓库：请把 origin 指向它" % provider
 
 	return {
 		"provider": provider,
 		"group": group.duplicate(true),
 		"groups": groups,
 		"repo": repo,
-		"repo_kind": str(parsed.get("kind", "")),
+		"repo_kind": str(origin.get("kind", "")),
 		"scheme": scheme,
 		"host": host,
 		"hostname": hostname,
@@ -321,11 +279,10 @@ static func other_provider(provider: String) -> String:
 	return PROVIDER_GITLAB if normalize_provider(provider) == PROVIDER_GITHUB else PROVIDER_GITHUB
 
 
-## 这一组是否填过东西（有 repo 或 token 就算配过）。
+## 这一组是否填过东西（有 token 就算配过）。
 static func has_group_values(groups: Dictionary, provider: String) -> bool:
 	var group: Dictionary = groups.get(normalize_provider(provider), {})
-	return not str(group.get("repo", "")).strip_edges().is_empty() \
-			or not str(group.get("token", "")).strip_edges().is_empty()
+	return not str(group.get("token", "")).strip_edges().is_empty()
 
 
 ## token 生成页：GitHub 是站点 /settings/tokens，GitLab 是 /-/user_settings/personal_access_tokens。

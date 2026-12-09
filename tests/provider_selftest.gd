@@ -19,7 +19,7 @@ var _passed := 0
 func _initialize() -> void:
 	_test_parse_repo()
 	_test_setting_keys()
-	_test_repo_field()
+	_test_repo_from_origin()
 	_test_provider_isolation()
 	_test_default_branch_parsing()
 	_test_token_page()
@@ -91,87 +91,66 @@ func _test_parse_repo() -> void:
 	_check("空输入 kind", _Provider.parse_repo("  ")["kind"], "")
 
 
-## 设置键只剩 provider + 每组 repo / token；旧的 host / default_branch 不再登记。
+## 设置键只剩 provider + 每组 token；repo / host / default_branch 全部不再登记。
 func _test_setting_keys() -> void:
 	_check("全局 provider 键", _Provider.SETTING_PROVIDER, "pull_requests/provider")
 	_check("github 组前缀", _Provider.group_prefix("github"), "pull_requests/github")
-	_check(
-			"github repo 键",
-			_Provider.setting_name("github", "repo"),
-			"pull_requests/github/repo")
 	_check(
 			"gitlab token 键",
 			_Provider.setting_name("gitlab", "token"),
 			"pull_requests/gitlab/token")
 	var names := _Provider.setting_names()
-	_check("键总数（1 全局 + 2×2）", names.size(), 5)
+	_check("键总数（1 全局 + 2×1）", names.size(), 3)
+	_check("没有 repo 键", names.has("pull_requests/github/repo"), "false")
 	_check("没有 host 键", names.has("pull_requests/github/host"), "false")
 	_check("没有 default_branch 键", names.has("pull_requests/github/default_branch"), "false")
-	_check("旧键被列为 legacy", _Provider.LEGACY_KEYS.has("host"), "true")
-	_check("旧键被列为 legacy（branch）", _Provider.LEGACY_KEYS.has("default_branch"), "true")
+	_check("repo 被列为 legacy", _Provider.LEGACY_KEYS.has("repo"), "true")
+	_check("旧键被列为 legacy（host）", _Provider.LEGACY_KEYS.has("host"), "true")
 
 
-## repo 字段：填了就用它，留空就用 origin（且只认同一 provider 的 origin）。
-func _test_repo_field() -> void:
-	# 填完整 URL：host / 端口 / 路径全部来自它。
-	var filled := _Provider.resolve(
-			"https://github.com/other/repo.git",
-			_settings("gitlab", {}, {"repo": "https://developer.coconut.is:3737/ethan/zues.git"}))
-	_check("填 URL 的 host", filled["host"], "developer.coconut.is:3737")
-	_check("填 URL 的端口", filled["port"], "3737")
-	_check("填 URL 的路径", filled["project_path"], "ethan/zues")
-	_check("填 URL 不来自 origin", filled["project_path_from_origin"], "false")
-	_check("填 URL 没有报错", filled["error"], "")
-
-	# 填裸路径：路径用它，主机跟 origin（同 provider）。
-	var bare := _Provider.resolve(
-			"https://developer.coconut.is:3737/old/repo.git",
-			_settings("gitlab", {}, {"repo": "group/another"}))
-	_check("裸路径 project", bare["project_path"], "group/another")
-	_check("裸路径复用 origin 主机", bare["host"], "developer.coconut.is:3737")
-	_check("裸路径复用 origin scheme", bare["scheme"], "https")
-
-	# 留空：完全跟 origin。
+## 仓库一律来自 origin：设置里无论塞什么 repo 都不再影响解析结果。
+func _test_repo_from_origin() -> void:
 	var from_origin := _Provider.resolve(
 			"git@gitlab.example.com:group/proj.git",
 			_settings("gitlab"))
-	_check("留空跟 origin 路径", from_origin["project_path"], "group/proj")
-	_check("留空跟 origin 主机", from_origin["host"], "gitlab.example.com")
-	_check("留空标记来自 origin", from_origin["project_path_from_origin"], "true")
+	_check("origin 路径", from_origin["project_path"], "group/proj")
+	_check("origin 主机", from_origin["host"], "gitlab.example.com")
+	_check("标记来自 origin", from_origin["project_path_from_origin"], "true")
+	_check("origin 不报错", from_origin["error"], "")
 
-	# 留空但 origin 是另一个 provider：不给别的组的路径。
+	# 设置里塞一个别的 repo：必须被忽略，仍然用 origin。
+	var ignored := _Provider.resolve(
+			"https://developer.coconut.is:3737/ethan/zues.git",
+			_settings("gitlab", {}, {"repo": "https://other.example.com/x/y.git"}))
+	_check("忽略设置里的 repo", ignored["project_path"], "ethan/zues")
+	_check("host 仍来自 origin", ignored["host"], "developer.coconut.is:3737")
+
+	# origin 是另一个 provider：不给路径并报错。
 	var mismatched := _Provider.resolve("https://github.com/o/r.git", _settings("gitlab"))
 	_check("origin 不匹配时不给路径", mismatched["project_path"], "")
 	_check("origin 不匹配时报错", mismatched["error"] != "", "true")
 
 
-## 两个 provider 各自一组：切 provider 不会串值，也不共用 token。
+## 两个 provider 各自一组：切 provider 不会串 token，也不共用仓库。
 func _test_provider_isolation() -> void:
-	var both := _settings(
-			"github",
-			{"repo": "https://ghe.example.com/gh/gh-repo.git", "token": "gh-token"},
-			{"repo": "https://gitlab.example.com/gl/gl-repo.git", "token": "gl-token"})
+	var both := _settings("github", {"token": "gh-token"}, {"token": "gl-token"})
+	var origin := "https://github.com/o/r.git"
 
-	var as_github := _Provider.resolve("", both)
-	_check("github 组 repo", as_github["project_path"], "gh/gh-repo")
-	_check("github 组 host", as_github["host"], "ghe.example.com")
-	_check("github 组 token", as_github["token"], "gh-token")
+	var as_github := _Provider.resolve(origin, both)
+	_check("github 路径来自 origin", as_github["project_path"], "o/r")
+	_check("github token", as_github["token"], "gh-token")
 	_check("另一组已配置", as_github["other_group_configured"], "true")
 
 	both["provider"] = "gitlab"
-	var as_gitlab := _Provider.resolve("", both)
-	_check("gitlab 组 repo", as_gitlab["project_path"], "gl/gl-repo")
-	_check("gitlab 组 host", as_gitlab["host"], "gitlab.example.com")
-	_check("gitlab 组 token", as_gitlab["token"], "gl-token")
+	var as_gitlab := _Provider.resolve(origin, both)
+	_check("gitlab token", as_gitlab["token"], "gl-token")
 	_check("切组后 token 不串", as_gitlab["token"] == as_github["token"], "false")
+	# origin 是 GitHub，切到 gitlab 组就不能借用它的仓库路径。
+	_check("gitlab 组不借用 github 的 origin", as_gitlab["project_path"], "")
+	_check("缺 origin 时报错", as_gitlab["error"] != "", "true")
 
-	var only_github := _settings(
-			"gitlab",
-			{"repo": "https://ghe.example.com/gh/gh-repo.git", "token": "gh-token"})
-	var lonely := _Provider.resolve("", only_github)
-	_check("gitlab 组不借用 github 的 repo", lonely["project_path"], "")
+	var lonely := _Provider.resolve(origin, _settings("gitlab", {"token": "gh-token"}))
 	_check("gitlab 组不借用 github 的 token", lonely["token"], "")
-	_check("缺 repo 时报错", lonely["error"] != "", "true")
 
 
 ## 默认分支只有自动解析：symbolic-ref 与 `git remote show` 两条兜底。

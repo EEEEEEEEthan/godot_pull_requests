@@ -167,35 +167,18 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 6
 
-[node name="RepoRow" type="HBoxContainer" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342627]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="RepoLabel" type="Label" parent="SettingsWindow/Margin/Content/Scroll/Group/RepoRow" unique_id=917342611]
-custom_minimum_size = Vector2(110, 0)
-layout_mode = 2
-size_flags_vertical = 4
-text = "仓库地址"
-autowrap_mode = 3
-
-[node name="RepoEdit" type="LineEdit" parent="SettingsWindow/Margin/Content/Scroll/Group/RepoRow" unique_id=917342612]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(160, 0)
-layout_mode = 2
-size_flags_horizontal = 3
-placeholder_text = "留空 = 用 origin"
-caret_blink = true
-
 [node name="TokenRow" type="HBoxContainer" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342633]
 layout_mode = 2
 theme_override_constants/separation = 8
 
-[node name="TokenLabel" type="Label" parent="SettingsWindow/Margin/Content/Scroll/Group/TokenRow" unique_id=917342634]
+[node name="TokenLabelButton" type="LinkButton" parent="SettingsWindow/Margin/Content/Scroll/Group/TokenRow" unique_id=917342634]
+unique_name_in_owner = true
 custom_minimum_size = Vector2(110, 0)
 layout_mode = 2
 size_flags_vertical = 4
+tooltip_text = "打开当前 provider 的 token 创建页"
 text = "token"
-autowrap_mode = 3
+underline = 1
 
 [node name="TokenInput" type="LineEdit" parent="SettingsWindow/Margin/Content/Scroll/Group/TokenRow" unique_id=917342618]
 unique_name_in_owner = true
@@ -204,12 +187,6 @@ size_flags_horizontal = 3
 placeholder_text = "留空则读环境变量"
 secret = true
 caret_blink = true
-
-[node name="TokenLink" type="LinkButton" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342617]
-unique_name_in_owner = true
-layout_mode = 2
-text = "生成 token"
-underline = 1
 
 [node name="Buttons" type="HBoxContainer" parent="SettingsWindow/Margin/Content" unique_id=917342620]
 layout_mode = 2

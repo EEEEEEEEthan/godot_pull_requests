@@ -43,31 +43,20 @@ git submodule add https://github.com/EEEEEEEEthan/godot_pull_requests.git addons
 1. 把本目录复制为 `res://addons/godot_pull_requests`
 2. 打开 **项目 → 项目设置 → 插件**，启用 **Pull Requests**
 
-## 设置：按 provider 分组，每组只填一行仓库地址
+## 设置：按 provider 分组，只存 token
 
-设置**按 provider 分组**，两组键同时存在、各存各的值，互不影响。每组只有两个键：
+**仓库地址不写进设置**：一律从 `origin` 远程解析（scheme / host / 端口 / 项目路径全在里面），
+origin 属于哪个平台就按哪个平台走。设置里只有「当前用哪个 provider」和每组一个 token：
 
 | 设置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `pull_requests/provider` | `github` | **全局**，只决定当前用哪个 provider。默认 `github`；选 `gitlab` 才走 GitLab API |
-| `pull_requests/github/repo` | 空 | GitHub 仓库地址，**一行搞定**。留空 = 用 origin |
+| `pull_requests/provider` | `github` | **全局**，只决定当前用哪个 provider。没显式选过就按 origin 推断 |
 | `pull_requests/github/token` | 空 | GitHub token。留空读 `GITHUB_TOKEN` |
-| `pull_requests/gitlab/repo` | 空 | GitLab 仓库地址，同上。留空 = 用 origin |
 | `pull_requests/gitlab/token` | 空 | GitLab token。留空读 `GITLAB_TOKEN` |
 
-`repo` 接受这几种写法，scheme / host / 端口 / 项目路径全部从它解析：
+**没有仓库地址 / host / 默认分支字段**：
 
-```
-EEEEEEEEthan/godot_pull_requests                      裸 owner/repo（主机跟 origin 或 provider 默认）
-ethan/zues                                            裸 group/project（GitLab 子组也行：group/sub/project）
-https://developer.coconut.is:3737/ethan/zues.git      带自建域名与端口
-git@host:group/proj.git                               scp 风格
-ssh://git@gitlab.example.com:2222/group/proj.git      带端口的 ssh
-```
-
-**没有单独的 host 字段，也没有默认分支字段**：
-
-- 主机与端口来自 `repo` 里写的地址；`repo` 只写裸路径时沿用 `origin` 的主机。
+- 仓库路径、主机与端口全部来自 `origin`；origin 所属平台与当前 provider 不一致时视为未配置。
 - 默认分支一律自动解析：先问 API 的 `default_branch`，失败退回
   `git symbolic-ref --short refs/remotes/origin/HEAD`，再退回 `git remote show origin` 的
   `HEAD branch:` 行。只在 tooltip 里使用，不提供手填。
@@ -78,27 +67,29 @@ ssh://git@gitlab.example.com:2222/group/proj.git      带端口的 ssh
 高取各行之和），再夹到屏幕可用区域与编辑器窗口的 90% 之内，所以窄窗口也不会裁切；
 内容放在 `ScrollContainer` 里，放不下就滚动，窗口可自由缩放。
 
-窗口只有五项：**Provider 下拉、仓库地址输入、token 输入、「生成 GitHub/GitLab token」链接、取消 / 保存并刷新**。
+窗口只有三项：**Provider 下拉、token 输入、取消 / 保存并刷新**。
+token 那一行的标签 `token` 本身就是链接按钮，点它打开当前 provider 的 token 创建页
+（GitHub `/settings/tokens`，GitLab `/-/user_settings/personal_access_tokens`），不再另占一行。
 不显示解析摘要（生效 provider、仓库、主机、默认分支、token 状态、另一组是否已配置）。
 
 - 顶部 **Provider 下拉就是配置组切换器**：一选中就立刻切到那一组的配置并重拉列表，不用点保存、也不用重开面板；
-- 窗口里只显示、只编辑**当前这一组**（仓库地址 + token）；
+- 窗口里只显示、只编辑**当前这一组的 token**；仓库永远来自 origin；
 - 在 github 组里改了没保存的输入，切到 gitlab 组不会被带过去；切回来还在 github 组里；
 - 点 **保存并刷新** 把这一组写回 `pull_requests/<provider>/*`；另一组的键一个字都不动。
 
 ### 切到 GitLab
 
-1. 点齿轮，把 **Provider** 下拉切成 `gitlab`——面板立刻按 GitLab 组重建（不保存也会立刻切）；
-2. 仓库地址留空即可（用 origin），或填一行 `https://<自建域名>:<端口>/<group>/<project>.git`；
+1. 把 `origin` 指向 GitLab 仓库（`git remote set-url origin https://<自建域名>:<端口>/<group>/<project>.git`）；
+2. 点齿轮，把 **Provider** 下拉切成 `gitlab`——面板立刻按 GitLab 组重建（不保存也会立刻切）；
 3. 填 token，或只设环境变量 `GITLAB_TOKEN`；
 4. **保存并刷新** 落盘。列表走 `/api/v4/projects/<URL 编码的路径>/merge_requests`。
 
-也可以在 **编辑器 → 编辑器设置** 里直接改 `pull_requests/gitlab/repo`，面板会立刻跟上。
+也可以在 **编辑器 → 编辑器设置** 里直接改 `pull_requests/gitlab/token`，面板会立刻跟上。
 
-### 旧键迁移
+### 旧键清理
 
-早期版本用过 `pull_requests/<provider>/{host,project_path,default_branch}`。插件启动时会把这些旧值
-迁成一行 `repo`（有 host 就拼成 `https://host/project_path`），然后把旧键删除；读不到的旧值忽略，不报错。
+早期版本用过 `pull_requests/<provider>/{repo,host,project_path,default_branch}`。插件启动时直接删掉这些键；
+仓库改由 origin 决定，旧值不再迁移。
 
 ### token
 
@@ -122,8 +113,8 @@ ssh://git@gitlab.example.com:2222/group/proj.git      带端口的 ssh
 ## 实现要点
 
 - `pr_provider.gd`：纯静态的配置解析——从 origin URL 推断 provider / host（保留端口，如
-  `developer.coconut.is:3737`）/ 项目路径，合并 EditorSettings 与环境变量，并提供默认分支的两条 git 兜底解析。
-  host 与 project path 都是可选覆盖：留空即用 origin 推导值。
+  `developer.coconut.is:3737`）/ 项目路径，合并 EditorSettings 里的 token 与环境变量，并提供默认分支的两条 git 兜底解析。
+  host 与项目路径没有设置项，也不可覆盖：只用 origin 推导值。
 - `pr_api_base.gd`：`@tool` 的 Node，负责 HTTPRequest 请求、token 头、错误文案、统一字段。
   请求走 `HTTPRequest` 的异步信号（`use_threads` 只让底层传输在线程里跑），
   等待与回调都在编辑器主线程，不阻塞编辑器，也不会让工作线程碰场景树。

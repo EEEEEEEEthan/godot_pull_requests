@@ -33,9 +33,9 @@ const _PR_ROW_SCENE := preload("pr_row.tscn")
 @onready var _settings_button: Button = %SettingsButton
 @onready var _settings_window: Window = %SettingsWindow
 @onready var _provider_option: OptionButton = %ProviderOption
-@onready var _repo_edit: LineEdit = %RepoEdit
 @onready var _token_input: LineEdit = %TokenInput
-@onready var _token_link: LinkButton = %TokenLink
+## 标签「token」本身就是按钮：点了打开当前 provider 的 token 创建页。
+@onready var _token_label_button: LinkButton = %TokenLabelButton
 
 ## 交互锁定：确认框打开 / 切换、合并、关闭、Ready 进行中。列表刷新不占用这把锁。
 var _busy: bool = false
@@ -62,7 +62,7 @@ var _resolved_branches: Dictionary = {}
 var _last_error := ""
 ## 设置窗口里正在编辑的那一组（草稿）；空串表示跟随当前生效的 provider。
 var _draft_provider := ""
-## 两组的草稿值：{github: {repo, token}, gitlab: {repo, token}}。
+## 两组的草稿值：{github: {token}, gitlab: {token}}。
 var _draft_groups: Dictionary = {}
 ## 上一次看到的 EditorSettings 快照，用来判断「编辑器设置里被改了」。
 var _last_settings_snapshot := ""
@@ -192,7 +192,7 @@ func _draft_settings() -> Dictionary:
 
 ## 读设置与 origin，重建 API 客户端，并同步工具栏文案。
 ## 用的是「正在看的那一组」的草稿值，所以下拉一选中就立刻走那一组的配置。
-## 仓库地址留空时由 resolve 退回 origin；默认分支一律自动解析，没有手写项。
+## 仓库一律由 origin 解析（设置里只有 token）；默认分支也一律自动解析，没有手写项。
 func _apply_provider_config() -> void:
 	var config := _Provider.resolve(_read_origin_url(), _draft_settings())
 	_project_path = str(config.get("project_path", ""))
@@ -320,34 +320,30 @@ func _preview_group(provider: String) -> Dictionary:
 	return _Provider.resolve(_read_origin_url(), settings)
 
 
-## 把某一组的草稿值写进仓库地址与 token 输入框；另一组不受影响。
-## 窗口只保留输入项与 token 链接，不再展示解析摘要。
+## 把某一组的 token 草稿写进输入框，顺带更新「token」按钮要打开的创建页；
+## 另一组不受影响。仓库地址不在这里出现——一律走 origin。
 func _fill_provider_fields(provider: String) -> void:
 	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group())
 	var preview := _preview_group(provider)
-	var is_github := provider == _Provider.PROVIDER_GITHUB
-	if is_instance_valid(_repo_edit):
-		_repo_edit.text = str(group.get("repo", ""))
-		_repo_edit.placeholder_text = "留空 = 用 origin"
 	if is_instance_valid(_token_input):
 		_token_input.text = str(group.get("token", ""))
 		_token_input.placeholder_text = "留空则读环境变量 " + str(
 				_Provider.ENV_TOKENS.get(provider, ""))
-	if is_instance_valid(_token_link):
-		_token_link.uri = _Provider.token_page_url(
+	if is_instance_valid(_token_label_button):
+		var page_url := _Provider.token_page_url(
 				provider,
 				str(preview.get("site", "")),
 				str(preview.get("inferred", {}).get("site", "")))
-		_token_link.text = "生成 " + ("GitHub" if is_github else "GitLab") + " token"
+		_token_label_button.uri = page_url
+		_token_label_button.tooltip_text = "打开 %s" % page_url
 
 
-## 把仓库地址与 token 收进「正在编辑的那一组」的草稿。
+## 把 token 收进「正在编辑的那一组」的草稿。
 func _store_provider_fields() -> void:
 	var provider := _draft_provider
 	if provider.is_empty():
 		provider = _Provider.DEFAULT_PROVIDER
 	_draft_groups[provider] = {
-		"repo": _repo_edit.text.strip_edges(),
 		"token": _token_input.text.strip_edges(),
 	}
 
