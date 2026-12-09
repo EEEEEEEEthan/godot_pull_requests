@@ -159,14 +159,21 @@ popup/item_0/id = 0
 popup/item_1/text = "gitlab"
 popup/item_1/id = 1
 
-[node name="TokenLabelButton" type="LinkButton" parent="SettingsWindow/Margin/Content/Fields" unique_id=917342634]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(80, 0)
+[node name="TokenLabelRow" type="MarginContainer" parent="SettingsWindow/Margin/Content/Fields" unique_id=917342635]
 layout_mode = 2
+size_flags_vertical = 4
+theme_override_constants/margin_left = 8
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 0
+
+[node name="TokenLabelButton" type="LinkButton" parent="SettingsWindow/Margin/Content/Fields/TokenLabelRow" unique_id=917342634]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 0
 size_flags_vertical = 4
 tooltip_text = "打开当前 provider 的 token 创建页"
 text = "Token"
-alignment = 0
 underline = 1
 
 [node name="TokenInput" type="LineEdit" parent="SettingsWindow/Margin/Content/Fields" unique_id=917342618]
