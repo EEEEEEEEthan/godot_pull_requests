@@ -76,7 +76,8 @@ token 那一行的标签 `token` 本身就是链接按钮，点它打开当前 p
 
 - 顶部 **Provider 下拉就是配置组切换器**：一选中就写回 `pull_requests/provider`、重建客户端并重拉列表；
 - token 输入在 `text_changed` / `focus_exited` 时写回 `pull_requests/<provider>/token`（同一帧的逐字输入合并成一次），
-  随即重建客户端；另一组的键一个字都不动；
+  随即重建客户端；逐字输入时只重建、不回填输入框（否则光标会被顶回开头），失焦后再重拉一次列表；
+  另一组的键一个字都不动；
 - 关窗口只是收起，不回滚也不写盘（写盘已经发生在每次改动时）。
 - 刷新列表时**只有刷新按钮变灰**：设置按钮照常可点，刷新途中改 provider / token 会作废旧请求并按新配置重拉。
 
@@ -85,7 +86,7 @@ token 那一行的标签 `token` 本身就是链接按钮，点它打开当前 p
 1. 把 `origin` 指向 GitLab 仓库（`git remote set-url origin https://<自建域名>:<端口>/<group>/<project>.git`）；
 2. 点齿轮，把 **Provider** 下拉切成 `gitlab`——面板立刻按 GitLab 组重建（不保存也会立刻切）；
 3. 填 token，或只设环境变量 `GITLAB_TOKEN`；
-4. **保存并刷新** 落盘。列表走 `/api/v4/projects/<URL 编码的路径>/merge_requests`。
+4. 列表立刻按新配置重拉，走 `/api/v4/projects/<URL 编码的路径>/merge_requests`。
 
 也可以在 **编辑器 → 编辑器设置** 里直接改 `pull_requests/gitlab/token`，面板会立刻跟上。
 

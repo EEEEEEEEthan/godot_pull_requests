@@ -1249,9 +1249,9 @@ func _commit_token_deferred() -> void:
 	_token_commit_queued = false
 	if not _still_alive():
 		return
-	var provider := _draft_provider
+	# 只重建客户端；不回填输入框（否则正在输入的光标会被顶回开头），
+	# 也不在逐字输入时重拉列表（token 不影响已有列表，留在 focus_exited 再刷）。
 	_reload_api()
-	_fill_provider_fields(provider)
 
 
 ## 失去焦点：输入框内容可能绕过 text_changed（例如 IME 上屏、程序化赋值），这里再确认一次。
@@ -1261,6 +1261,8 @@ func _on_token_focus_exited() -> void:
 	_store_provider_fields()
 	_commit_settings()
 	_reload_api()
+	# 输入结束、光标已离开，这时重拉一次列表（token 变了数据可能跟着变）。
+	_refresh_prs()
 
 
 ## 把「正在编辑的那一组」的草稿一次性写回 EditorSettings，另一组一个字都不碰。
