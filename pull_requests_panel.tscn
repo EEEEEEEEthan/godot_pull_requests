@@ -165,7 +165,8 @@ custom_minimum_size = Vector2(80, 0)
 layout_mode = 2
 size_flags_vertical = 4
 tooltip_text = "打开当前 provider 的 token 创建页"
-text = "token"
+text = "Token"
+alignment = 0
 underline = 1
 
 [node name="TokenInput" type="LineEdit" parent="SettingsWindow/Margin/Content/Fields" unique_id=917342618]
