@@ -1,7 +1,7 @@
 [gd_scene format=3 uid="uid://e7755wscx4hk"]
 
-[ext_resource type="Script" uid="uid://bm3qg0yf2duqw" path="res://addons/godot_pull_requests/pr_row.gd" id="1_row"]
-[ext_resource type="Texture2D" path="res://addons/godot_pull_requests/icons.svg" id="2_icons"]
+[ext_resource type="Script" uid="uid://bm3qg0yf2duqw" path="pr_row.gd" id="1_row"]
+[ext_resource type="Texture2D" path="icons.svg" id="2_icons"]
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_checkout"]
 atlas = ExtResource("2_icons")

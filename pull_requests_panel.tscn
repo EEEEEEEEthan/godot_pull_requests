@@ -1,7 +1,7 @@
 [gd_scene format=3 uid="uid://bk4w8n2p6x10q"]
 
-[ext_resource type="Script" uid="uid://caqmprl4o0fu7" path="res://addons/godot_pull_requests/pull_requests_panel.gd" id="1_panel"]
-[ext_resource type="Texture2D" uid="uid://bve4bpxtbythw" path="res://addons/godot_pull_requests/icons.svg" id="2_icons"]
+[ext_resource type="Script" uid="uid://caqmprl4o0fu7" path="pull_requests_panel.gd" id="1_panel"]
+[ext_resource type="Texture2D" uid="uid://bve4bpxtbythw" path="icons.svg" id="2_icons"]
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_refresh"]
 atlas = ExtResource("2_icons")
@@ -112,8 +112,8 @@ cancel_button_text = "取消"
 unique_name_in_owner = true
 visible = false
 title = "Pull Requests 设置"
-size = Vector2i(560, 420)
-min_size = Vector2i(480, 320)
+size = Vector2i(620, 660)
+min_size = Vector2i(520, 560)
 exclusive = true
 
 [node name="Margin" type="MarginContainer" parent="SettingsWindow" unique_id=917342607]
@@ -133,7 +133,7 @@ theme_override_constants/separation = 6
 
 [node name="ProviderLabel" type="Label" parent="SettingsWindow/Margin/Content" unique_id=917342609]
 layout_mode = 2
-text = "Provider（默认 github；GitLab 需显式切换）"
+text = "Provider（默认 github；每个 provider 各有一组独立设置）"
 
 [node name="ProviderOption" type="OptionButton" parent="SettingsWindow/Margin/Content" unique_id=917342610]
 unique_name_in_owner = true
@@ -145,43 +145,52 @@ popup/item_0/id = 0
 popup/item_1/text = "gitlab"
 popup/item_1/id = 1
 
-[node name="HostLabel" type="Label" parent="SettingsWindow/Margin/Content" unique_id=917342611]
+[node name="ProviderGroupLabel" type="Label" parent="SettingsWindow/Margin/Content" unique_id=917342623]
+unique_name_in_owner = true
 layout_mode = 2
-text = "API host（留空：GitHub 用 api.github.com，GitLab 用 origin 站点）"
+text = "当前编辑：GitHub 一组设置（两组互不影响）"
 
-[node name="HostEdit" type="LineEdit" parent="SettingsWindow/Margin/Content" unique_id=917342612]
+[node name="Group" type="VBoxContainer" parent="SettingsWindow/Margin/Content" unique_id=917342624]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="HostLabel" type="Label" parent="SettingsWindow/Margin/Content/Group" unique_id=917342611]
+layout_mode = 2
+text = "API host（可选覆盖，留空 = 跟 origin 走；未填时下面显示解析出的实际 host）"
+
+[node name="HostEdit" type="LineEdit" parent="SettingsWindow/Margin/Content/Group" unique_id=917342612]
 unique_name_in_owner = true
 layout_mode = 2
 placeholder_text = "留空则按 origin 推断"
 caret_blink = true
 
-[node name="PathLabel" type="Label" parent="SettingsWindow/Margin/Content" unique_id=917342613]
+[node name="PathLabel" type="Label" parent="SettingsWindow/Margin/Content/Group" unique_id=917342613]
 layout_mode = 2
-text = "项目路径（GitHub: owner/repo，GitLab: group/sub/project）"
+text = "项目路径（可选覆盖，留空 = 跟 origin 走；GitHub: owner/repo，GitLab: group/sub/project）"
 
-[node name="PathEdit" type="LineEdit" parent="SettingsWindow/Margin/Content" unique_id=917342614]
+[node name="PathEdit" type="LineEdit" parent="SettingsWindow/Margin/Content/Group" unique_id=917342614]
 unique_name_in_owner = true
 layout_mode = 2
 placeholder_text = "留空则按 origin 推断"
 caret_blink = true
 
-[node name="DefaultBranchLabel" type="Label" parent="SettingsWindow/Margin/Content" unique_id=917342615]
+[node name="DefaultBranchLabel" type="Label" parent="SettingsWindow/Margin/Content/Group" unique_id=917342615]
 layout_mode = 2
 text = "默认分支（留空则由 API 的 default_branch / git 兜底解析）"
 
-[node name="DefaultBranchEdit" type="LineEdit" parent="SettingsWindow/Margin/Content" unique_id=917342616]
+[node name="DefaultBranchEdit" type="LineEdit" parent="SettingsWindow/Margin/Content/Group" unique_id=917342616]
 unique_name_in_owner = true
 layout_mode = 2
 placeholder_text = "留空则自动解析，例如 main"
 caret_blink = true
 
-[node name="TokenLink" type="LinkButton" parent="SettingsWindow/Margin/Content" unique_id=917342617]
+[node name="TokenLink" type="LinkButton" parent="SettingsWindow/Margin/Content/Group" unique_id=917342617]
 unique_name_in_owner = true
 layout_mode = 2
 text = "生成 token"
 underline = 1
 
-[node name="TokenInput" type="LineEdit" parent="SettingsWindow/Margin/Content" unique_id=917342618]
+[node name="TokenInput" type="LineEdit" parent="SettingsWindow/Margin/Content/Group" unique_id=917342618]
 unique_name_in_owner = true
 layout_mode = 2
 placeholder_text = "留空则读环境变量"
@@ -190,13 +199,15 @@ caret_blink = true
 
 [node name="SettingsHint" type="Label" parent="SettingsWindow/Margin/Content" unique_id=917342619]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(520, 80)
+custom_minimum_size = Vector2(520, 96)
 layout_mode = 2
 size_flags_vertical = 3
-text = "provider：GitHub
+text = "当前生效：GitHub（当前编辑的是 GitHub 一组）
 仓库：未解析
 默认分支：未解析
-token：未配置（只能读公开数据）"
+token：未配置（只能读公开数据）
+GitLab 一组：未配置
+两组设置互不串值；改任一处即生效"
 autowrap_mode = 3
 
 [node name="Buttons" type="HBoxContainer" parent="SettingsWindow/Margin/Content" unique_id=917342620]

@@ -39,6 +39,7 @@ const _PR_ROW_SCENE := preload("pr_row.tscn")
 @onready var _token_input: LineEdit = %TokenInput
 @onready var _token_link: LinkButton = %TokenLink
 @onready var _settings_hint: Label = %SettingsHint
+@onready var _provider_group_label: Label = %ProviderGroupLabel
 
 ## 交互锁定：确认框打开 / 切换、合并、关闭、Ready 进行中。列表刷新不占用这把锁。
 var _busy: bool = false
@@ -61,8 +62,14 @@ var _default_branch := ""
 var _pinned_default_branch := ""
 ## 仓库允许的合并方式：merge / squash / rebase。
 var _merge_method := "merge"
+## 已解析出的默认分支缓存：`provider|仓库路径` → 分支名；重建客户端时不必重新「未解析」。
+var _resolved_branches: Dictionary = {}
 ## 上次刷新失败时用的错误文案（避免重复弹同一个错）。
 var _last_error := ""
+## 设置窗口里正在编辑的那一组（草稿）；空串表示跟随当前生效的 provider。
+var _draft_provider := ""
+## 两组的草稿值：{github: {host, project_path, default_branch, token}, gitlab: {...}}。
+var _draft_groups: Dictionary = {}
 ## 上一次看到的 EditorSettings 快照，用来判断「编辑器设置里被改了」。
 var _last_settings_snapshot := ""
 ## 面板自己在写 EditorSettings 时置位，避免 settings_changed 回调再触发一轮刷新。
@@ -173,10 +180,26 @@ func _set_busy(busy: bool) -> void:
 
 # ---- provider 配置 ----
 
+## 把两组草稿 + 正在看的那一组拼成 resolve 的输入。
+## 设置窗口开着时用草稿（含未保存的输入）；关掉时直接用 EditorSettings，避免草稿里的
+## 「正在编辑的那一组」把生效 provider 带偏。
+func _draft_settings() -> Dictionary:
+	var stored := _Provider.read_settings()
+	if _draft_groups.is_empty() or not (is_instance_valid(_settings_window) and _settings_window.visible):
+		return stored
+	var provider := _draft_provider
+	if not _Provider.is_known_provider(provider):
+		provider = str(stored.get("provider", _Provider.DEFAULT_PROVIDER))
+	if not _Provider.is_known_provider(provider):
+		provider = _Provider.DEFAULT_PROVIDER
+	return {"provider": provider, "groups": _draft_groups.duplicate(true)}
+
+
 ## 读设置与 origin，重建 API 客户端，并同步工具栏文案。
+## 用的是「正在看的那一组」的草稿值，所以下拉一选中就立刻走那一组的配置。
 ## 设置里手写的默认分支优先；否则先留空，等 API / git 解析。
 func _apply_provider_config() -> void:
-	var config := _Provider.resolve(_read_origin_url())
+	var config := _Provider.resolve(_read_origin_url(), _draft_settings())
 	_project_path = str(config.get("project_path", ""))
 	var provider := str(config.get("provider", _Provider.DEFAULT_PROVIDER))
 	var host := str(config.get("host", ""))
@@ -186,9 +209,21 @@ func _apply_provider_config() -> void:
 	add_child(_api)
 	_api.configure(provider, host, _project_path, token)
 	_pinned_default_branch = str(config.get("default_branch", ""))
-	_default_branch = _pinned_default_branch
+	# 已解析出的默认分支按 provider+仓库缓存，重建客户端时不要退回「未解析」。
+	var branch_key := provider + "|" + _project_path
+	if not _pinned_default_branch.is_empty():
+		_set_default_branch(_pinned_default_branch)
+	elif _resolved_branches.has(branch_key):
+		_default_branch = str(_resolved_branches[branch_key])
+	else:
+		_default_branch = ""
 	_merge_method = "merge"
 	_update_default_branch_button()
+	# 设置窗口开着就别动它：用户的编辑（含未保存的输入）原样保留。
+	if is_instance_valid(_settings_window) and _settings_window.visible:
+		return
+	_load_draft_groups()
+	_draft_provider = provider
 	_sync_settings_fields(config)
 
 
@@ -230,44 +265,125 @@ func _update_default_branch_button() -> void:
 		]
 
 
-## 设置窗口回填：字段值与 EditorSettings 里的一致，只改占位提示表明「留空会怎样」。
+## 设置窗口回填：只显示当前 provider 那一组，字段值是这一组的「覆盖值」，
+## 留空就表示跟着 origin 走，占位提示里直接写出解析出来的实际 host / 仓库。
 func _sync_settings_fields(config: Dictionary) -> void:
-	var inferred: Dictionary = config.get("inferred", {})
-	var provider := str(config.get("provider", _Provider.DEFAULT_PROVIDER))
+	var provider := _draft_provider if not _draft_provider.is_empty() else str(
+			config.get("provider", _Provider.DEFAULT_PROVIDER))
 	if is_instance_valid(_provider_option):
 		_provider_option.select(0 if provider == _Provider.PROVIDER_GITHUB else 1)
+	_fill_provider_fields(provider)
+	_update_settings_hint(config, provider)
+
+
+## 用草稿两组 + 指定 provider 解析一次，拿到「留空时会被用到」的 host / 仓库路径。
+func _preview_group(provider: String) -> Dictionary:
+	var settings := _draft_settings()
+	settings["provider"] = provider
+	return _Provider.resolve(_read_origin_url(), settings)
+
+
+## 把某一组的草稿值写进四个输入框；另一组的值不受影响。
+## host / 项目路径都是可选覆盖：留空时占位里显示从 origin 解析出来的实际值。
+func _fill_provider_fields(provider: String) -> void:
+	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group())
+	var preview := _preview_group(provider)
+	var inferred: Dictionary = preview.get("inferred", {})
+	var same_origin := str(inferred.get("provider", "")) == provider
+	var origin_host := str(preview.get("origin_host", ""))
+	var origin_path := str(preview.get("origin_project_path", ""))
+	var is_github := provider == _Provider.PROVIDER_GITHUB
 	if is_instance_valid(_host_edit):
-		_host_edit.text = str(config.get("host", ""))
-		_host_edit.placeholder_text = "留空则按 origin 推断：%s" % str(inferred.get("host", ""))
+		_host_edit.text = str(group.get("host", ""))
+		if not origin_host.is_empty():
+			_host_edit.placeholder_text = "可选覆盖 · 留空 = 跟 origin：%s" % origin_host
+		else:
+			_host_edit.placeholder_text = "可选覆盖 · 留空 = %s 默认（origin 不是 %s）" % [
+				"api.github.com" if is_github else "gitlab.com",
+				provider,
+			]
 	if is_instance_valid(_path_edit):
-		_path_edit.text = str(config.get("project_path", ""))
-		_path_edit.placeholder_text = "留空则按 origin 推断：%s" % str(inferred.get("project_path", ""))
+		_path_edit.text = str(group.get("project_path", ""))
+		if not origin_path.is_empty():
+			_path_edit.placeholder_text = "可选覆盖 · 留空 = 跟 origin：%s" % origin_path
+		else:
+			_path_edit.placeholder_text = "可选覆盖 · 留空 = 无法推断（origin 不是 %s），请填写" % provider
 	if is_instance_valid(_default_branch_edit):
-		_default_branch_edit.text = str(config.get("default_branch", ""))
-		_default_branch_edit.placeholder_text = "留空则自动解析（当前：%s）" % (
-			_default_branch if not _default_branch.is_empty() else "未解析"
+		var pinned := str(group.get("default_branch", ""))
+		_default_branch_edit.text = pinned
+		var resolved := str(preview.get("default_branch", ""))
+		if resolved.is_empty():
+			resolved = _default_branch
+		_default_branch_edit.placeholder_text = "可选覆盖 · 留空则自动解析（当前：%s）" % (
+			resolved if not resolved.is_empty() else "未解析"
 		)
 	if is_instance_valid(_token_input):
-		var from_settings := str(config.get("token_source", "")) == "设置"
-		_token_input.text = str(config.get("token", "")) if from_settings else ""
-		var env_name := "GITLAB_TOKEN" if provider == _Provider.PROVIDER_GITLAB else "GITHUB_TOKEN"
-		_token_input.placeholder_text = "留空则读环境变量 " + env_name
+		_token_input.text = str(group.get("token", ""))
+		_token_input.placeholder_text = "留空则读环境变量 " + str(
+				_Provider.ENV_TOKENS.get(provider, ""))
 	if is_instance_valid(_token_link):
-		_token_link.uri = _Provider.token_page_url(
-				provider,
-				str(config.get("host", "")),
-				str(inferred.get("host", "")))
-		_token_link.text = "生成 " + ("GitLab" if provider == _Provider.PROVIDER_GITLAB else "GitHub") + " token"
-	if is_instance_valid(_settings_hint):
-		var source := str(config.get("token_source", ""))
-		var parts := PackedStringArray([
-			"provider：%s" % ("GitLab" if provider == _Provider.PROVIDER_GITLAB else "GitHub"),
-			"仓库：%s" % (_project_path if not _project_path.is_empty() else "未解析"),
-			"默认分支：%s" % (_default_branch if not _default_branch.is_empty() else "未解析"),
-			"token：%s" % (source if not source.is_empty() else "未配置（只能读公开数据）"),
-			"改任一处即生效，面板与编辑器设置双向同步",
-		])
-		_settings_hint.text = "\n".join(parts)
+		_token_link.uri = _Provider.token_page_url(provider, str(group.get("host", "")), origin_host)
+		_token_link.text = "生成 " + ("GitHub" if is_github else "GitLab") + " token"
+	if is_instance_valid(_provider_group_label):
+		var host_line := str(preview.get("host", ""))
+		_provider_group_label.text = "当前编辑：%s 一组（实际 host：%s%s）" % [
+			"GitHub" if is_github else "GitLab",
+			host_line if not host_line.is_empty() else "未解析",
+			"" if not bool(preview.get("host_from_origin", false)) else "，来自 origin",
+		]
+	if not same_origin and is_instance_valid(_provider_group_label):
+		_provider_group_label.text += "；origin 属于其他 provider，请手动填 host 与仓库"
+
+
+## 摘要行：显示当前生效的 provider、正在编辑的那一组的实际 host/仓库，以及另一组状态。
+func _update_settings_hint(config: Dictionary, provider: String) -> void:
+	if not is_instance_valid(_settings_hint):
+		return
+	var active := str(config.get("provider", provider))
+	var preview := _preview_group(provider)
+	var host := str(preview.get("host", ""))
+	var host_note := "（来自 origin，留空即可）" if bool(preview.get("host_from_origin", false)) else (
+		"（手动覆盖）" if not host.is_empty() else ""
+	)
+	var path := str(preview.get("project_path", ""))
+	var path_note := "（来自 origin）" if bool(preview.get("project_path_from_origin", false)) else (
+		"（手动覆盖）" if not path.is_empty() else ""
+	)
+	var other := _Provider.other_provider(provider)
+	var preview_error := str(preview.get("error", ""))
+	var parts := PackedStringArray([
+		"生效中：%s；正在编辑：%s" % [
+			"GitHub" if active == _Provider.PROVIDER_GITHUB else "GitLab",
+			"GitHub" if provider == _Provider.PROVIDER_GITHUB else "GitLab",
+		],
+		"host：%s%s" % [host if not host.is_empty() else "未解析", host_note],
+		"仓库：%s%s" % [path if not path.is_empty() else "未解析", path_note],
+		"默认分支：%s" % (
+			str(preview.get("default_branch", "")) if not str(preview.get("default_branch", "")).is_empty() else "未解析"
+		),
+		"token：%s" % (
+			str(preview.get("token_source", "")) if not str(preview.get("token_source", "")).is_empty() else "未配置（只能读公开数据）"
+		),
+		"%s 一组：%s" % [
+			"GitHub" if other == _Provider.PROVIDER_GITHUB else "GitLab",
+			"已单独配置" if _Provider.has_group_values(_draft_groups, other) else "未配置",
+		],
+		preview_error if not preview_error.is_empty() else "两组键各自独立，互不串值",
+	])
+	_settings_hint.text = "\n".join(parts)
+
+
+## 把四个输入框的当前内容收进「正在编辑的那一组」的草稿。
+func _store_provider_fields() -> void:
+	var provider := _draft_provider
+	if provider.is_empty():
+		provider = _Provider.DEFAULT_PROVIDER
+	_draft_groups[provider] = {
+		"host": _host_edit.text.strip_edges(),
+		"project_path": _path_edit.text.strip_edges(),
+		"default_branch": _default_branch_edit.text.strip_edges(),
+		"token": _token_input.text.strip_edges(),
+	}
 
 
 # ---- git / 进程 ----
@@ -557,7 +673,7 @@ func _load_repository_info() -> void:
 		var branch := str(info.get("default_branch", "")).strip_edges()
 		# 设置里手写了默认分支就以它为准，不被 API 覆盖。
 		if _pinned_default_branch.is_empty() and not branch.is_empty() and not _has_newline(branch):
-			_default_branch = branch
+			_set_default_branch(branch)
 		var method := str(info.get("merge_method", "merge"))
 		if method == "squash" or method == "rebase":
 			_merge_method = method
@@ -581,15 +697,24 @@ func _resolve_default_branch_from_git() -> void:
 	if symbolic["ok"]:
 		var from_ref := _Provider.default_branch_from_symbolic_ref(str(symbolic["output"]))
 		if not from_ref.is_empty():
-			_default_branch = from_ref
+			_set_default_branch(from_ref)
 			_update_default_branch_button()
 			return
 	var shown := _run_git(PackedStringArray(["remote", "show", _REMOTE_ORIGIN]))
 	if shown["ok"]:
 		var from_show := _Provider.default_branch_from_remote_show(str(shown["output"]))
 		if not from_show.is_empty():
-			_default_branch = from_show
+			_set_default_branch(from_show)
 			_update_default_branch_button()
+
+
+## 记下解析出的默认分支，并按 provider+仓库缓存，便于重建客户端后复用。
+func _set_default_branch(branch: String) -> void:
+	_default_branch = branch
+	if _default_branch.is_empty():
+		return
+	var provider := "github" if _api == null else str(_api.get("provider"))
+	_resolved_branches[provider + "|" + _project_path] = _default_branch
 
 
 func _finish_refresh(result: Dictionary) -> void:
@@ -1060,58 +1185,69 @@ func _confirm_external_reload(node: Node) -> bool:
 
 # ---- 设置窗口 ----
 
-## 点工具栏齿轮：先把 EditorSettings 里的当前值同步进面板字段，再打开窗口。
+## 点工具栏齿轮：先把 EditorSettings 里两组的值都读进草稿，再打开窗口。
+## 窗口只显示当前生效那一组，另一组原样留在草稿里，保存时不丢。
 func _on_settings_pressed() -> void:
 	if _cancelled:
 		return
-	_sync_settings_fields(_Provider.resolve(_read_origin_url()))
+	_load_draft_groups()
+	var config := _Provider.resolve(_read_origin_url(), _draft_settings())
+	_draft_provider = str(config.get("provider", _Provider.DEFAULT_PROVIDER))
+	_sync_settings_fields(config)
 	if is_instance_valid(_settings_window):
 		_settings_window.popup_centered()
 
 
-## 保存：五项一起写进 EditorSettings，然后重建客户端并刷新。
-## 本版 EditorSettings 没有 save()，值由编辑器自己定期落盘，这里只写内存并立即生效。
+## 保存：把正在编辑的那一组写回它自己的键，另一组一个字都不碰。
 func _on_token_save_pressed() -> void:
 	var settings := EditorInterface.get_editor_settings()
-	var provider := _Provider.PROVIDER_GITLAB if _provider_option.selected == 1 else _Provider.PROVIDER_GITHUB
+	_store_provider_fields()
+	var provider := _draft_provider if not _draft_provider.is_empty() else _Provider.DEFAULT_PROVIDER
 	_syncing_settings = true
 	settings.set_setting(_Provider.SETTING_PROVIDER, provider)
-	settings.set_setting(_Provider.SETTING_HOST, _host_edit.text.strip_edges())
-	settings.set_setting(_Provider.SETTING_PROJECT_PATH, _path_edit.text.strip_edges())
-	settings.set_setting(_Provider.SETTING_DEFAULT_BRANCH, _default_branch_edit.text.strip_edges())
-	settings.set_setting(_Provider.SETTING_TOKEN, _token_input.text.strip_edges())
+	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group())
+	for key in _Provider.PROVIDER_KEYS:
+		settings.set_setting(_Provider.setting_name(provider, str(key)), str(group.get(key, "")))
 	_syncing_settings = false
 	_settings_window.hide()
 	_reload_api()
 	_refresh_prs()
-	_set_status("已保存设置（%s）" % _provider_name())
+	_set_status("已保存 %s 一组设置（当前 provider：%s）" % [
+		"GitHub" if provider == _Provider.PROVIDER_GITHUB else "GitLab",
+		_provider_name(),
+	])
 
 
+## 取消：丢掉窗口里没保存的输入，重新按 EditorSettings 读回两组草稿并重建。
 func _on_settings_canceled() -> void:
 	if is_instance_valid(_settings_window):
 		_settings_window.hide()
+	_load_draft_groups()
+	_reload_api()
+	_fill_provider_fields(_draft_provider if not _draft_provider.is_empty() else _Provider.DEFAULT_PROVIDER)
 
 
-## 面板里切 provider：立刻把下拉值写进设置并重建客户端，host/token/默认分支提示跟着变；
-## 用户正在填的字段内容保留，不会被设置里的旧值覆盖。
-func _on_provider_selected(_index: int) -> void:
+## 下拉就是配置组切换器：一选中就切到那一组，立刻重建客户端并按该组重拉列表。
+## 上一组没保存的输入只留在它自己的草稿里，切回来还在；不会串到新选中的组。
+func _on_provider_selected(index: int) -> void:
+	if _cancelled:
+		return
+	_store_provider_fields()
+	var provider := _Provider.PROVIDER_GITLAB if index == 1 else _Provider.PROVIDER_GITHUB
+	_draft_provider = provider
 	var settings := EditorInterface.get_editor_settings()
-	var provider := _Provider.PROVIDER_GITLAB if _provider_option.selected == 1 else _Provider.PROVIDER_GITHUB
-	var typed := {
-		"host": _host_edit.text,
-		"project_path": _path_edit.text,
-		"default_branch": _default_branch_edit.text,
-		"token": _token_input.text,
-	}
-	# 面板自己写设置时不要被 settings_changed 再触发一次刷新。
 	_syncing_settings = true
 	settings.set_setting(_Provider.SETTING_PROVIDER, provider)
 	_syncing_settings = false
 	_reload_api()
-	_host_edit.text = str(typed["host"])
-	_path_edit.text = str(typed["project_path"])
-	_default_branch_edit.text = str(typed["default_branch"])
-	_token_input.text = str(typed["token"])
+	_fill_provider_fields(provider)
+	_update_settings_hint(_Provider.resolve(_read_origin_url(), _draft_settings()), provider)
+	# 上一轮刷新还没结束就作废它，免得旧 provider 的数据落到新列表上。
+	if _refreshing:
+		_refreshing = false
+		_refresh_token += 1
+		%RefreshIcon.rotation = 0.0
+		_sync_refresh_button()
 	_refresh_prs()
 
 
@@ -1130,9 +1266,21 @@ func _on_editor_settings_changed() -> void:
 func _settings_snapshot() -> String:
 	var settings := EditorInterface.get_editor_settings()
 	var parts := PackedStringArray()
-	for key in _Provider.SETTING_KEYS:
+	for key in _Provider.setting_names():
 		parts.append(str(settings.get_setting(key) if settings.has_setting(key) else ""))
 	return "|".join(parts)
+
+
+## 把 EditorSettings 里两组的当前值读进草稿（打开设置窗口 / 重建客户端时用）。
+func _load_draft_groups() -> void:
+	var stored := _Provider.read_settings()
+	var groups: Dictionary = stored.get("groups", {})
+	_draft_groups = {}
+	for provider in _Provider.PROVIDERS:
+		var name := str(provider)
+		_draft_groups[name] = _Provider.empty_group()
+		if groups.has(name):
+			_draft_groups[name] = (groups[name] as Dictionary).duplicate(true)
 
 
 ## 丢掉旧客户端，按当前设置重建一个。

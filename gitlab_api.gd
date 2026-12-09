@@ -1,5 +1,5 @@
 @tool
-extends "res://addons/godot_pull_requests/pr_api_base.gd"
+extends "pr_api_base.gd"
 
 ## GitLab 的 REST 客户端（v4）：列表 / 详情 / 合并 / 关闭 / 草稿切换 / 项目设置。
 ## 草稿状态在 GitLab 里就是标题前缀（Draft: / WIP: 等），所以草稿切换是改标题。

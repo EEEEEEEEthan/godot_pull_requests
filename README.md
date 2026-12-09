@@ -43,27 +43,43 @@ git submodule add https://github.com/EEEEEEEEthan/godot_pull_requests.git addons
 1. 把本目录复制为 `res://addons/godot_pull_requests`
 2. 打开 **项目 → 项目设置 → 插件**，启用 **Pull Requests**
 
-## 设置：默认 GitHub，需要时显式切到 GitLab
+## 设置：按 provider 分组，默认 GitHub
 
-四项设置都登记在 **编辑器设置**（`pull_requests/*`），同时也能在插件工具栏的**齿轮按钮**打开的设置窗口里改；
-两边**双向同步**，改任一处都立即生效。
+设置**按 provider 分组**，两组键同时存在、各存各的值，互不影响：
 
 | 设置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `pull_requests/provider` | `github` | `github` 或 `gitlab`。**默认就是 github**，只有显式选成 `gitlab` 才会走 GitLab API |
-| `pull_requests/host` | 空 | API 主机。留空时：GitHub 用 `https://api.github.com`（自定义主机自动补 `/api/v3`），GitLab 用 origin 的站点地址 |
-| `pull_requests/project_path` | 空 | GitHub 是 `owner/repo`，GitLab 是 `group/sub/project`。留空则从 origin 推断 |
-| `pull_requests/default_branch` | 空 | 手写默认分支（如 `release/2.0`）则优先于 API 推断；留空则自动解析 |
-| `pull_requests/token` | 空 | token。留空时读环境变量 `GITHUB_TOKEN` / `GITLAB_TOKEN` |
+| `pull_requests/provider` | `github` | **全局**，只决定当前用哪个 provider。默认 `github`；选 `gitlab` 才走 GitLab API |
+| `pull_requests/github/host` | 空 | GitHub 的 API host，**可选覆盖**。留空 = 跟 origin（`github.com`→`api.github.com`；GHE 主机自动补 `/api/v3`） |
+| `pull_requests/github/project_path` | 空 | GitHub 的 `owner/repo`，**可选覆盖**。留空 = 跟 origin |
+| `pull_requests/github/default_branch` | 空 | GitHub 的手写默认分支。留空 = 由 API / git 自动解析 |
+| `pull_requests/github/token` | 空 | GitHub token。留空读 `GITHUB_TOKEN` |
+| `pull_requests/gitlab/host` | 空 | GitLab 的 host，**可选覆盖**。留空 = 跟 origin（含自建域名与端口，如 `developer.coconut.is:3737`） |
+| `pull_requests/gitlab/project_path` | 空 | GitLab 的 `group/sub/project`，**可选覆盖**。留空 = 跟 origin |
+| `pull_requests/gitlab/default_branch` | 空 | GitLab 的手写默认分支。留空 = 自动解析 |
+| `pull_requests/gitlab/token` | 空 | GitLab token。留空读 `GITLAB_TOKEN` |
+
+**host 与 project path 都不是必填**：留空就从 `origin` 的 URL 自动解析（自建 GitLab 的域名与端口会一起带出来）。
+设置窗口里这两个框是「可选覆盖」，未填时占位文本直接显示解析出来的实际值，例如
+`可选覆盖 · 留空 = 跟 origin：developer.coconut.is:3737`。
+
+### 设置窗口 = 配置组切换器
+
+工具栏最右的**齿轮**打开设置窗口：
+
+- 顶部 **Provider 下拉就是配置组切换器**：一选中就立刻切到那一组的配置并重拉列表，不用点保存、也不用重开面板；
+- 窗口里的字段只显示、只编辑**当前这一组**；
+- 在 github 组里改了没保存的输入，切到 gitlab 组不会被带过去；切回来还在 github 组里；
+- 点 **保存并刷新** 把这一组写回 `pull_requests/<provider>/*`；另一组的键一个字都不动。
 
 ### 切到 GitLab
 
-1. 点 Dock 工具栏最右的**齿轮**，把 **Provider** 下拉切成 `gitlab`；
-2. `API host` 留空（用 origin 的站点，例如 `https://gitlab.example.com`），或手填自建地址；
-3. 填 `项目路径`（如 `ethan/zues`）和 token（也可以只设环境变量 `GITLAB_TOKEN`）；
-4. **保存并刷新**。列表会改走 `/api/v4/projects/<URL 编码的路径>/merge_requests`。
+1. 点齿轮，把 **Provider** 下拉切成 `gitlab`——面板立刻按 GitLab 组重建（不保存也会立刻切）；
+2. `host` 与 `项目路径` 留空即可（自建站点的域名/端口从 origin 来）；只有 origin 不是 GitLab 时才需要手填；
+3. 填 token，或只设环境变量 `GITLAB_TOKEN`；
+4. **保存并刷新** 落盘。列表走 `/api/v4/projects/<URL 编码的路径>/merge_requests`。
 
-也可以在 **编辑器 → 编辑器设置** 里搜 `pull_requests/provider` 直接把值改成 `gitlab`，面板会立刻跟上。
+也可以在 **编辑器 → 编辑器设置** 里直接改 `pull_requests/gitlab/*`，面板会立刻跟上。
 
 ### token
 
@@ -86,8 +102,9 @@ git submodule add https://github.com/EEEEEEEEthan/godot_pull_requests.git addons
 
 ## 实现要点
 
-- `pr_provider.gd`：纯静态的配置解析——从 origin URL 推断 provider / host / 项目路径，
-  合并 EditorSettings、环境变量，并提供默认分支的两条 git 兜底解析。
+- `pr_provider.gd`：纯静态的配置解析——从 origin URL 推断 provider / host（保留端口，如
+  `developer.coconut.is:3737`）/ 项目路径，合并 EditorSettings 与环境变量，并提供默认分支的两条 git 兜底解析。
+  host 与 project path 都是可选覆盖：留空即用 origin 推导值。
 - `pr_api_base.gd`：`@tool` 的 Node，负责 HTTPRequest 请求、token 头、错误文案、统一字段。
   请求走 `HTTPRequest` 的异步信号（`use_threads` 只让底层传输在线程里跑），
   等待与回调都在编辑器主线程，不阻塞编辑器，也不会让工作线程碰场景树。

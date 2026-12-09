@@ -2,8 +2,8 @@
 extends EditorPlugin
 
 ## Pull Requests 编辑器插件：在左侧底部 Dock 槽位展示打开的 PR（GitHub）或 MR（GitLab）。
-## provider / host / 项目路径 / token 都登记在编辑器设置里，默认 provider 是 github；
-## 面板自己经 REST API 读写，不依赖 `gh`。
+## 设置按 provider 分组登记（`pull_requests/github/*`、`pull_requests/gitlab/*`），
+## 只有当前用哪个 provider 是全局项，默认 github；面板经 REST API 读写，不依赖 `gh`。
 
 const _Provider := preload("pr_provider.gd")
 
@@ -39,7 +39,7 @@ func _exit_tree() -> void:
 	_panel = null
 
 
-## 让五项设置在「编辑器设置」里可搜、可改；默认 provider 是 github。
+## 全局 provider + 每个 provider 各自一组设置；默认 provider 是 github。
 func _register_settings() -> void:
 	var settings := EditorInterface.get_editor_settings()
 	_register_setting(settings, _Provider.SETTING_PROVIDER, _Provider.DEFAULT_PROVIDER, {
@@ -47,13 +47,32 @@ func _register_settings() -> void:
 		"hint": PROPERTY_HINT_ENUM,
 		"hint_string": _Provider.SETTING_PROVIDER_HINT,
 	})
-	_register_setting(settings, _Provider.SETTING_HOST, "", {"type": TYPE_STRING})
-	_register_setting(settings, _Provider.SETTING_PROJECT_PATH, "", {"type": TYPE_STRING})
-	_register_setting(settings, _Provider.SETTING_DEFAULT_BRANCH, "", {"type": TYPE_STRING})
-	_register_setting(settings, _Provider.SETTING_TOKEN, "", {
-		"type": TYPE_STRING,
-		"hint": PROPERTY_HINT_PASSWORD,
-	})
+	for provider in _Provider.PROVIDERS:
+		var label := "GitHub" if str(provider) == _Provider.PROVIDER_GITHUB else "GitLab"
+		_register_setting(
+				settings,
+				_Provider.setting_name(str(provider), "host"),
+				"",
+				{"type": TYPE_STRING, "hint_string": "%s API host（留空则按 origin 推断）" % label},
+		)
+		_register_setting(
+				settings,
+				_Provider.setting_name(str(provider), "project_path"),
+				"",
+				{"type": TYPE_STRING, "hint_string": "%s 仓库路径（owner/repo 或 group/project）" % label},
+		)
+		_register_setting(
+				settings,
+				_Provider.setting_name(str(provider), "default_branch"),
+				"",
+				{"type": TYPE_STRING, "hint_string": "%s 默认分支（留空则自动解析）" % label},
+		)
+		_register_setting(
+				settings,
+				_Provider.setting_name(str(provider), "token"),
+				"",
+				{"type": TYPE_STRING, "hint": PROPERTY_HINT_PASSWORD, "hint_string": "%s token" % label},
+		)
 
 
 func _register_setting(settings: EditorSettings, name: String, default_value: String, info: Dictionary) -> void:

@@ -1,5 +1,5 @@
 @tool
-extends "res://addons/godot_pull_requests/pr_api_base.gd"
+extends "pr_api_base.gd"
 
 ## GitHub 的 REST 客户端：只要 token 就能跑，不依赖 `gh`。
 ## 列表 / 详情 / 合并 / 关闭 / 草稿切换 / 仓库设置全走 REST；
@@ -172,16 +172,24 @@ func graphql_url() -> String:
 	return base + "/graphql"
 
 
-## REST 根：api.github.com 原样用，GHE 的自定义 host 补 /api/v3。
+## REST 根：空表示 api.github.com；github.com 换成 api.github.com；其它主机按 GHE 补 /api/v3。
 func api_base() -> String:
-	var base := host if not host.is_empty() else DEFAULT_API_HOST
-	if not base.begins_with("http://") and not base.begins_with("https://"):
-		base = "https://" + base + "/api/v3"
-	elif not base.contains("://api.") and not base.ends_with("/api/v3"):
-		base += "/api/v3"
-	while base.ends_with("/"):
-		base = base.trim_suffix("/")
-	return base
+	var raw := host.strip_edges()
+	while raw.ends_with("/"):
+		raw = raw.trim_suffix("/")
+	if raw.is_empty():
+		return DEFAULT_API_HOST
+	var has_scheme := raw.begins_with("http://") or raw.begins_with("https://")
+	var site := raw if has_scheme else "https://" + raw
+	var site_host := site.split("://")[1].split("/")[0]
+	var hostname := site_host.split(":")[0]
+	if hostname.begins_with("api."):
+		return site
+	if hostname == "github.com" or hostname.ends_with(".github.com"):
+		return site.replace(hostname, "api." + hostname)
+	if site.ends_with("/api/v3"):
+		return site
+	return site + "/api/v3"
 
 
 ## GitHub 原始 PR 对象 → 面板统一的字段。
