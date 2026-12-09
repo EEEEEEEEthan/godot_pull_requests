@@ -112,9 +112,10 @@ cancel_button_text = "取消"
 unique_name_in_owner = true
 visible = false
 title = "Pull Requests 设置"
-size = Vector2i(620, 660)
-min_size = Vector2i(520, 560)
+size = Vector2i(640, 620)
+min_size = Vector2i(380, 320)
 exclusive = true
+wrap_controls = true
 
 [node name="Margin" type="MarginContainer" parent="SettingsWindow" unique_id=917342607]
 anchors_preset = 15
@@ -131,13 +132,21 @@ theme_override_constants/margin_bottom = 10
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="ProviderLabel" type="Label" parent="SettingsWindow/Margin/Content" unique_id=917342609]
+[node name="ProviderRow" type="HBoxContainer" parent="SettingsWindow/Margin/Content" unique_id=917342625]
 layout_mode = 2
-text = "Provider（默认 github；每个 provider 各有一组独立设置）"
+theme_override_constants/separation = 8
 
-[node name="ProviderOption" type="OptionButton" parent="SettingsWindow/Margin/Content" unique_id=917342610]
+[node name="ProviderLabel" type="Label" parent="SettingsWindow/Margin/Content/ProviderRow" unique_id=917342609]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+size_flags_vertical = 4
+text = "Provider"
+autowrap_mode = 3
+
+[node name="ProviderOption" type="OptionButton" parent="SettingsWindow/Margin/Content/ProviderRow" unique_id=917342610]
 unique_name_in_owner = true
 layout_mode = 2
+size_flags_horizontal = 3
 selected = 0
 item_count = 2
 popup/item_0/text = "github"
@@ -149,60 +158,74 @@ popup/item_1/id = 1
 unique_name_in_owner = true
 layout_mode = 2
 text = "当前编辑：GitHub 一组设置（两组互不影响）"
+autowrap_mode = 3
 
-[node name="Group" type="VBoxContainer" parent="SettingsWindow/Margin/Content" unique_id=917342624]
+[node name="Scroll" type="ScrollContainer" parent="SettingsWindow/Margin/Content" unique_id=917342626]
 layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="Group" type="VBoxContainer" parent="SettingsWindow/Margin/Content/Scroll" unique_id=917342624]
+layout_mode = 2
+size_flags_horizontal = 3
 theme_override_constants/separation = 6
 
-[node name="HostLabel" type="Label" parent="SettingsWindow/Margin/Content/Group" unique_id=917342611]
+[node name="RepoRow" type="HBoxContainer" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342627]
 layout_mode = 2
-text = "API host（可选覆盖，留空 = 跟 origin 走；未填时下面显示解析出的实际 host）"
+theme_override_constants/separation = 8
 
-[node name="HostEdit" type="LineEdit" parent="SettingsWindow/Margin/Content/Group" unique_id=917342612]
-unique_name_in_owner = true
+[node name="RepoLabel" type="Label" parent="SettingsWindow/Margin/Content/Scroll/Group/RepoRow" unique_id=917342611]
+custom_minimum_size = Vector2(110, 0)
 layout_mode = 2
-placeholder_text = "留空则按 origin 推断"
+size_flags_vertical = 4
+text = "仓库地址"
+autowrap_mode = 3
+
+[node name="RepoEdit" type="LineEdit" parent="SettingsWindow/Margin/Content/Scroll/Group/RepoRow" unique_id=917342612]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(160, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+placeholder_text = "留空 = 用 origin"
 caret_blink = true
 
-[node name="PathLabel" type="Label" parent="SettingsWindow/Margin/Content/Group" unique_id=917342613]
-layout_mode = 2
-text = "项目路径（可选覆盖，留空 = 跟 origin 走；GitHub: owner/repo，GitLab: group/sub/project）"
-
-[node name="PathEdit" type="LineEdit" parent="SettingsWindow/Margin/Content/Group" unique_id=917342614]
+[node name="RepoHint" type="Label" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342628]
 unique_name_in_owner = true
 layout_mode = 2
-placeholder_text = "留空则按 origin 推断"
-caret_blink = true
+size_flags_horizontal = 3
+text = "可填 owner/repo、group/sub/project、https://host:port/group/project.git 或 git@host:group/project.git；留空则用 origin"
+autowrap_mode = 3
 
-[node name="DefaultBranchLabel" type="Label" parent="SettingsWindow/Margin/Content/Group" unique_id=917342615]
+[node name="TokenRow" type="HBoxContainer" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342633]
 layout_mode = 2
-text = "默认分支（留空则由 API 的 default_branch / git 兜底解析）"
+theme_override_constants/separation = 8
 
-[node name="DefaultBranchEdit" type="LineEdit" parent="SettingsWindow/Margin/Content/Group" unique_id=917342616]
+[node name="TokenLabel" type="Label" parent="SettingsWindow/Margin/Content/Scroll/Group/TokenRow" unique_id=917342634]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+size_flags_vertical = 4
+text = "token"
+autowrap_mode = 3
+
+[node name="TokenInput" type="LineEdit" parent="SettingsWindow/Margin/Content/Scroll/Group/TokenRow" unique_id=917342618]
 unique_name_in_owner = true
 layout_mode = 2
-placeholder_text = "留空则自动解析，例如 main"
+size_flags_horizontal = 3
+placeholder_text = "留空则读环境变量"
+secret = true
 caret_blink = true
 
-[node name="TokenLink" type="LinkButton" parent="SettingsWindow/Margin/Content/Group" unique_id=917342617]
+[node name="TokenLink" type="LinkButton" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342617]
 unique_name_in_owner = true
 layout_mode = 2
 text = "生成 token"
 underline = 1
 
-[node name="TokenInput" type="LineEdit" parent="SettingsWindow/Margin/Content/Group" unique_id=917342618]
+[node name="SettingsHint" type="Label" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342619]
 unique_name_in_owner = true
 layout_mode = 2
-placeholder_text = "留空则读环境变量"
-secret = true
-caret_blink = true
-
-[node name="SettingsHint" type="Label" parent="SettingsWindow/Margin/Content" unique_id=917342619]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(520, 96)
-layout_mode = 2
-size_flags_vertical = 3
-text = "当前生效：GitHub（当前编辑的是 GitHub 一组）
+text = "当前生效：GitHub
 仓库：未解析
 默认分支：未解析
 token：未配置（只能读公开数据）
@@ -229,7 +252,7 @@ text = "保存并刷新"
 [connection signal="pressed" from="Toolbar/DefaultBranchButton" to="." method="checkout_default_branch"]
 [connection signal="pressed" from="Toolbar/SettingsButton" to="." method="_on_settings_pressed"]
 [connection signal="item_selected" from="Toolbar/BranchOptionButton" to="." method="_on_branch_item_selected"]
-[connection signal="item_selected" from="SettingsWindow/Margin/Content/ProviderOption" to="." method="_on_provider_selected"]
+[connection signal="item_selected" from="SettingsWindow/Margin/Content/ProviderRow/ProviderOption" to="." method="_on_provider_selected"]
 [connection signal="pressed" from="SettingsWindow/Margin/Content/Buttons/TokenCancelButton" to="." method="_on_settings_canceled"]
 [connection signal="pressed" from="SettingsWindow/Margin/Content/Buttons/TokenSaveButton" to="." method="_on_token_save_pressed"]
 [connection signal="close_requested" from="SettingsWindow" to="." method="_on_settings_canceled"]

@@ -78,7 +78,7 @@ func _exit_tree() -> void:
 	_panel = null
 
 
-## 全局 provider + 每个 provider 各自一组设置；默认 provider 是 github。
+## 全局 provider + 每个 provider 各自一组设置（repo + token）；默认 provider 是 github。
 func _register_settings() -> void:
 	var settings := EditorInterface.get_editor_settings()
 	_register_setting(settings, _Provider.SETTING_PROVIDER, _Provider.DEFAULT_PROVIDER, {
@@ -90,21 +90,12 @@ func _register_settings() -> void:
 		var label := "GitHub" if str(provider) == _Provider.PROVIDER_GITHUB else "GitLab"
 		_register_setting(
 				settings,
-				_Provider.setting_name(str(provider), "host"),
+				_Provider.setting_name(str(provider), "repo"),
 				"",
-				{"type": TYPE_STRING, "hint_string": "%s API host（留空则按 origin 推断）" % label},
-		)
-		_register_setting(
-				settings,
-				_Provider.setting_name(str(provider), "project_path"),
-				"",
-				{"type": TYPE_STRING, "hint_string": "%s 仓库路径（owner/repo 或 group/project）" % label},
-		)
-		_register_setting(
-				settings,
-				_Provider.setting_name(str(provider), "default_branch"),
-				"",
-				{"type": TYPE_STRING, "hint_string": "%s 默认分支（留空则自动解析）" % label},
+				{
+					"type": TYPE_STRING,
+					"hint_string": "%s 仓库地址（owner/repo、group/sub/project 或完整 URL；留空用 origin）" % label,
+				},
 		)
 		_register_setting(
 				settings,
@@ -112,6 +103,25 @@ func _register_settings() -> void:
 				"",
 				{"type": TYPE_STRING, "hint": PROPERTY_HINT_PASSWORD, "hint_string": "%s token" % label},
 		)
+	_migrate_legacy_settings(settings)
+
+
+## 旧版本键（host / project_path / default_branch）迁移：能拼出 repo 就写进 repo，
+## 然后把旧键直接删掉；读不到的旧值直接忽略，不报错。
+func _migrate_legacy_settings(settings: EditorSettings) -> void:
+	for provider in _Provider.PROVIDERS:
+		var name := str(provider)
+		var repo_key := _Provider.setting_name(name, "repo")
+		var has_repo := settings.has_setting(repo_key) \
+				and not str(settings.get_setting(repo_key)).strip_edges().is_empty()
+		if not has_repo:
+			var migrated := _Provider.legacy_repo_value(settings, name)
+			if not migrated.is_empty():
+				settings.set_setting(repo_key, migrated)
+		for legacy in _Provider.LEGACY_KEYS:
+			var legacy_key := _Provider.setting_name(name, str(legacy))
+			if settings.has_setting(legacy_key):
+				settings.erase(legacy_key)
 
 
 func _register_setting(settings: EditorSettings, name: String, default_value: String, info: Dictionary) -> void:

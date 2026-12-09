@@ -43,43 +43,58 @@ git submodule add https://github.com/EEEEEEEEthan/godot_pull_requests.git addons
 1. 把本目录复制为 `res://addons/godot_pull_requests`
 2. 打开 **项目 → 项目设置 → 插件**，启用 **Pull Requests**
 
-## 设置：按 provider 分组，默认 GitHub
+## 设置：按 provider 分组，每组只填一行仓库地址
 
-设置**按 provider 分组**，两组键同时存在、各存各的值，互不影响：
+设置**按 provider 分组**，两组键同时存在、各存各的值，互不影响。每组只有两个键：
 
 | 设置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `pull_requests/provider` | `github` | **全局**，只决定当前用哪个 provider。默认 `github`；选 `gitlab` 才走 GitLab API |
-| `pull_requests/github/host` | 空 | GitHub 的 API host，**可选覆盖**。留空 = 跟 origin（`github.com`→`api.github.com`；GHE 主机自动补 `/api/v3`） |
-| `pull_requests/github/project_path` | 空 | GitHub 的 `owner/repo`，**可选覆盖**。留空 = 跟 origin |
-| `pull_requests/github/default_branch` | 空 | GitHub 的手写默认分支。留空 = 由 API / git 自动解析 |
+| `pull_requests/github/repo` | 空 | GitHub 仓库地址，**一行搞定**。留空 = 用 origin |
 | `pull_requests/github/token` | 空 | GitHub token。留空读 `GITHUB_TOKEN` |
-| `pull_requests/gitlab/host` | 空 | GitLab 的 host，**可选覆盖**。留空 = 跟 origin（含自建域名与端口，如 `developer.coconut.is:3737`） |
-| `pull_requests/gitlab/project_path` | 空 | GitLab 的 `group/sub/project`，**可选覆盖**。留空 = 跟 origin |
-| `pull_requests/gitlab/default_branch` | 空 | GitLab 的手写默认分支。留空 = 自动解析 |
+| `pull_requests/gitlab/repo` | 空 | GitLab 仓库地址，同上。留空 = 用 origin |
 | `pull_requests/gitlab/token` | 空 | GitLab token。留空读 `GITLAB_TOKEN` |
 
-**host 与 project path 都不是必填**：留空就从 `origin` 的 URL 自动解析（自建 GitLab 的域名与端口会一起带出来）。
-设置窗口里这两个框是「可选覆盖」，未填时占位文本直接显示解析出来的实际值，例如
-`可选覆盖 · 留空 = 跟 origin：developer.coconut.is:3737`。
+`repo` 接受这几种写法，scheme / host / 端口 / 项目路径全部从它解析：
+
+```
+EEEEEEEEthan/godot_pull_requests                      裸 owner/repo（主机跟 origin 或 provider 默认）
+ethan/zues                                            裸 group/project（GitLab 子组也行：group/sub/project）
+https://developer.coconut.is:3737/ethan/zues.git      带自建域名与端口
+git@host:group/proj.git                               scp 风格
+ssh://git@gitlab.example.com:2222/group/proj.git      带端口的 ssh
+```
+
+**没有单独的 host 字段，也没有默认分支字段**：
+
+- 主机与端口来自 `repo` 里写的地址；`repo` 只写裸路径时沿用 `origin` 的主机。
+- 默认分支一律自动解析：先问 API 的 `default_branch`，失败退回
+  `git symbolic-ref --short refs/remotes/origin/HEAD`，再退回 `git remote show origin` 的
+  `HEAD branch:` 行。设置面板与摘要里只展示解析结果，不提供手填。
 
 ### 设置窗口 = 配置组切换器
 
-工具栏最右的**齿轮**打开设置窗口：
+工具栏最右的**齿轮**打开设置窗口。窗口自适应尺寸：内容放在 `ScrollContainer` 里，
+窄窗口下可滚动、不会被裁切，`min_size` 不超过编辑器窗口。
 
 - 顶部 **Provider 下拉就是配置组切换器**：一选中就立刻切到那一组的配置并重拉列表，不用点保存、也不用重开面板；
-- 窗口里的字段只显示、只编辑**当前这一组**；
+- 窗口里只显示、只编辑**当前这一组**（仓库地址 + token）；
 - 在 github 组里改了没保存的输入，切到 gitlab 组不会被带过去；切回来还在 github 组里；
 - 点 **保存并刷新** 把这一组写回 `pull_requests/<provider>/*`；另一组的键一个字都不动。
 
 ### 切到 GitLab
 
 1. 点齿轮，把 **Provider** 下拉切成 `gitlab`——面板立刻按 GitLab 组重建（不保存也会立刻切）；
-2. `host` 与 `项目路径` 留空即可（自建站点的域名/端口从 origin 来）；只有 origin 不是 GitLab 时才需要手填；
+2. 仓库地址留空即可（用 origin），或填一行 `https://<自建域名>:<端口>/<group>/<project>.git`；
 3. 填 token，或只设环境变量 `GITLAB_TOKEN`；
 4. **保存并刷新** 落盘。列表走 `/api/v4/projects/<URL 编码的路径>/merge_requests`。
 
-也可以在 **编辑器 → 编辑器设置** 里直接改 `pull_requests/gitlab/*`，面板会立刻跟上。
+也可以在 **编辑器 → 编辑器设置** 里直接改 `pull_requests/gitlab/repo`，面板会立刻跟上。
+
+### 旧键迁移
+
+早期版本用过 `pull_requests/<provider>/{host,project_path,default_branch}`。插件启动时会把这些旧值
+迁成一行 `repo`（有 host 就拼成 `https://host/project_path`），然后把旧键删除；读不到的旧值忽略，不报错。
 
 ### token
 
