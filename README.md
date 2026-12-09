@@ -113,6 +113,16 @@ git submodule add https://github.com/EEEEEEEEthan/godot_pull_requests.git addons
 - `pull_requests_panel.gd`：列表、确认框、破坏性 git 流程、设置窗口与 EditorSettings 同步。
 - 原有 @tool 安全模式保留：`_still_alive()`、`_busy`、刷新 token 防竞态、破坏性操作确认框。
 
+## 只有一个 Dock
+
+- `plugin.gd` 里 `layout_key` 固定为 `PullRequestsDock`、`global = true`，面板是同一个实例；
+  切 provider 只是给它换数据源（重建 API 客户端后重拉列表），不会新建 Dock 或面板。
+- `_enter_tree()` 会先 `_prune_stale_docks()`：遍历编辑器控件树，把 layout_key 相同、
+  或标题相同且装着 `PullRequestsPanel` 的旧 Dock 先 `remove_dock()` 再释放，然后才注册自己的。
+  这样插件被反复停用/启用、脚本热重载都不会堆出第二个 Dock。
+- 和别的插件（例如 zeus 里的 GitLab 版）同时启用时会出现两个 Dock，那是两个不同插件各自的 Dock；
+  同一时间只应启用一个，或把另一个从 `editor_plugins.enabled` 里去掉。
+
 ## 许可证
 
 如需分发，请自行补一个 `LICENSE` 文件。

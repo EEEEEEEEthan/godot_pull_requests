@@ -7,15 +7,23 @@ extends EditorPlugin
 
 const _Provider := preload("pr_provider.gd")
 
+## Dock 的固定标识：同一时刻全局只应存在一个这个 layout_key 的 Dock。
+const DOCK_TITLE := "Pull Requests"
+const DOCK_LAYOUT_KEY := "PullRequestsDock"
+
 var _dock: EditorDock
 var _panel: Control
 
 
 func _enter_tree() -> void:
 	_register_settings()
+	# 热重载 / 重复启用时，先清掉上一轮遗留的同名 Dock，保证全局只有一个。
+	_prune_stale_docks()
+	if is_instance_valid(_dock):
+		return
 	_dock = EditorDock.new()
-	_dock.title = "Pull Requests"
-	_dock.layout_key = "PullRequestsDock"
+	_dock.title = DOCK_TITLE
+	_dock.layout_key = DOCK_LAYOUT_KEY
 	_dock.default_slot = EditorDock.DOCK_SLOT_LEFT_BR
 	_dock.icon_name = &"ExternalLink"
 	_dock.global = true
@@ -26,6 +34,37 @@ func _enter_tree() -> void:
 	_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_dock.add_child(_panel)
 	add_dock(_dock)
+
+
+## 遍历编辑器控件树，移除残留的同标识 Dock（自己持有的除外）。
+## 热重载会留下旧实例，不清掉就会出现两个同名 Dock。
+func _prune_stale_docks() -> void:
+	var base := EditorInterface.get_base_control()
+	if base == null:
+		return
+	for found in _find_stale_docks(base):
+		if found == _dock:
+			continue
+		var dock := found as EditorDock
+		if dock == null:
+			continue
+		remove_dock(dock)
+		dock.queue_free()
+
+
+## layout_key 命中，或标题命中且里面装的确实是本插件的面板，才算同一个 Dock
+## （旧版本可能只改了其中一个，重载后就可能留下两份）。
+func _find_stale_docks(node: Node) -> Array:
+	var result: Array = []
+	if node is EditorDock:
+		var dock := node as EditorDock
+		if str(dock.layout_key) == DOCK_LAYOUT_KEY:
+			result.append(node)
+		elif dock.title == DOCK_TITLE and dock.find_child("PullRequestsPanel", true, false) != null:
+			result.append(node)
+	for child in node.get_children():
+		result.append_array(_find_stale_docks(child))
+	return result
 
 
 func _exit_tree() -> void:
