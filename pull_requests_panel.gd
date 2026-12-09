@@ -1162,8 +1162,8 @@ func _on_settings_pressed() -> void:
 	_fit_settings_window()
 
 
-## 弹窗前把窗口尺寸收进编辑器可用区域：默认尺寸不超过屏幕，最小尺寸也不超过，
-## 内容放不下就靠 ScrollContainer 滚动，不会被裁掉。
+## 弹窗前按内容算尺寸：宽度取各行最小宽度的最大值，高度取各行最小高度之和，
+## 再收进「屏幕可用区域 ∩ 编辑器窗口」，都不超过上限；放不下就靠 ScrollContainer 滚动。
 func _fit_settings_window() -> void:
 	if not is_instance_valid(_settings_window):
 		return
@@ -1183,13 +1183,50 @@ func _fit_settings_window() -> void:
 	if editor_size.x > 0 and editor_size.y > 0:
 		max_size.x = max(360, mini(max_size.x, int(editor_size.x * 0.9)))
 		max_size.y = max(300, mini(max_size.y, int(editor_size.y * 0.9)))
-	var wanted := Vector2i(640, 620)
-	_settings_window.min_size = Vector2i(mini(380, max_size.x), mini(300, max_size.y))
-	_settings_window.size = Vector2i(
-			mini(wanted.x, max_size.x),
-			mini(wanted.y, max_size.y),
+	var preferred := _settings_preferred_size()
+	var wanted := Vector2i(
+			clampi(int(preferred.x), 420, mini(640, max_size.x)),
+			clampi(int(preferred.y), 260, maxi(280, max_size.y)),
 	)
-	_settings_window.popup_centered(_settings_window.size)
+	_settings_window.min_size = Vector2i(mini(380, max_size.x), mini(280, max_size.y))
+	_settings_window.size = wanted
+	_settings_window.popup_centered(wanted)
+
+
+## 设置窗口内容的自然尺寸：Provider 行 + 表单 + 按钮，外加边距与标题栏。
+func _settings_preferred_size() -> Vector2:
+	var margin := _settings_window.get_node_or_null("Margin") as MarginContainer
+	if margin == null:
+		return Vector2(480, 300)
+	var content := margin.get_node_or_null("Content") as VBoxContainer
+	if content == null:
+		return Vector2(480, 300)
+	var separation := float(content.get_theme_constant("separation"))
+	var height := 0.0
+	var width := 0.0
+	var stack: Array = []
+	var provider_row := content.get_node_or_null("ProviderRow") as Control
+	if provider_row != null:
+		stack.append(provider_row)
+	var scroll := content.get_node_or_null("Scroll") as ScrollContainer
+	if scroll != null:
+		var group := scroll.get_node_or_null("Group") as Control
+		if group != null:
+			stack.append(group)
+	var buttons := content.get_node_or_null("Buttons") as Control
+	if buttons != null:
+		stack.append(buttons)
+	for node in stack:
+		var bounds: Vector2 = (node as Control).get_combined_minimum_size()
+		height += bounds.y
+		width = max(width, bounds.x)
+	height += separation * max(0.0, float(stack.size() - 1))
+	var vertical_margin := float(margin.get_theme_constant("margin_top")) \
+			+ float(margin.get_theme_constant("margin_bottom"))
+	var horizontal_margin := float(margin.get_theme_constant("margin_left")) \
+			+ float(margin.get_theme_constant("margin_right"))
+	# 窗口标题栏与边框。
+	return Vector2(width + horizontal_margin + 32.0, height + vertical_margin + 48.0)
 
 
 ## 保存：把正在编辑的那一组写回它自己的键，另一组一个字都不碰。
