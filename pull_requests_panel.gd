@@ -1189,7 +1189,7 @@ func _fit_settings_window() -> void:
 	_settings_window.popup_centered(wanted)
 
 
-## 设置窗口内容的自然尺寸：Provider 行 + 表单 + 按钮，外加边距与标题栏。
+## 设置窗口内容的自然尺寸：两列表单 + 按钮，外加边距与标题栏。
 func _settings_preferred_size() -> Vector2:
 	var margin := _settings_window.get_node_or_null("Margin") as MarginContainer
 	if margin == null:
@@ -1201,14 +1201,9 @@ func _settings_preferred_size() -> Vector2:
 	var height := 0.0
 	var width := 0.0
 	var stack: Array = []
-	var provider_row := content.get_node_or_null("ProviderRow") as Control
-	if provider_row != null:
-		stack.append(provider_row)
-	var scroll := content.get_node_or_null("Scroll") as ScrollContainer
-	if scroll != null:
-		var group := scroll.get_node_or_null("Group") as Control
-		if group != null:
-			stack.append(group)
+	var fields := content.get_node_or_null("Fields") as Control
+	if fields != null:
+		stack.append(fields)
 	var buttons := content.get_node_or_null("Buttons") as Control
 	if buttons != null:
 		stack.append(buttons)

@@ -132,18 +132,21 @@ theme_override_constants/margin_bottom = 10
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="ProviderRow" type="HBoxContainer" parent="SettingsWindow/Margin/Content" unique_id=917342625]
+[node name="Fields" type="GridContainer" parent="SettingsWindow/Margin/Content" unique_id=917342625]
 layout_mode = 2
-theme_override_constants/separation = 8
+size_flags_horizontal = 3
+theme_override_constants/h_separation = 8
+theme_override_constants/v_separation = 6
+columns = 2
 
-[node name="ProviderLabel" type="Label" parent="SettingsWindow/Margin/Content/ProviderRow" unique_id=917342609]
+[node name="ProviderLabel" type="Label" parent="SettingsWindow/Margin/Content/Fields" unique_id=917342609]
 custom_minimum_size = Vector2(80, 0)
 layout_mode = 2
 size_flags_vertical = 4
 text = "Provider"
-autowrap_mode = 3
+autowrap_mode = 0
 
-[node name="ProviderOption" type="OptionButton" parent="SettingsWindow/Margin/Content/ProviderRow" unique_id=917342610]
+[node name="ProviderOption" type="OptionButton" parent="SettingsWindow/Margin/Content/Fields" unique_id=917342610]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(140, 0)
 layout_mode = 2
@@ -156,31 +159,16 @@ popup/item_0/id = 0
 popup/item_1/text = "gitlab"
 popup/item_1/id = 1
 
-[node name="Scroll" type="ScrollContainer" parent="SettingsWindow/Margin/Content" unique_id=917342626]
-layout_mode = 2
-size_flags_horizontal = 3
-size_flags_vertical = 3
-horizontal_scroll_mode = 0
-
-[node name="Group" type="VBoxContainer" parent="SettingsWindow/Margin/Content/Scroll" unique_id=917342624]
-layout_mode = 2
-size_flags_horizontal = 3
-theme_override_constants/separation = 6
-
-[node name="TokenRow" type="HBoxContainer" parent="SettingsWindow/Margin/Content/Scroll/Group" unique_id=917342633]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="TokenLabelButton" type="LinkButton" parent="SettingsWindow/Margin/Content/Scroll/Group/TokenRow" unique_id=917342634]
+[node name="TokenLabelButton" type="LinkButton" parent="SettingsWindow/Margin/Content/Fields" unique_id=917342634]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(110, 0)
+custom_minimum_size = Vector2(80, 0)
 layout_mode = 2
 size_flags_vertical = 4
 tooltip_text = "打开当前 provider 的 token 创建页"
 text = "token"
 underline = 1
 
-[node name="TokenInput" type="LineEdit" parent="SettingsWindow/Margin/Content/Scroll/Group/TokenRow" unique_id=917342618]
+[node name="TokenInput" type="LineEdit" parent="SettingsWindow/Margin/Content/Fields" unique_id=917342618]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
@@ -207,7 +195,7 @@ text = "保存并刷新"
 [connection signal="pressed" from="Toolbar/DefaultBranchButton" to="." method="checkout_default_branch"]
 [connection signal="pressed" from="Toolbar/SettingsButton" to="." method="_on_settings_pressed"]
 [connection signal="item_selected" from="Toolbar/BranchOptionButton" to="." method="_on_branch_item_selected"]
-[connection signal="item_selected" from="SettingsWindow/Margin/Content/ProviderRow/ProviderOption" to="." method="_on_provider_selected"]
+[connection signal="item_selected" from="SettingsWindow/Margin/Content/Fields/ProviderOption" to="." method="_on_provider_selected"]
 [connection signal="pressed" from="SettingsWindow/Margin/Content/Buttons/TokenCancelButton" to="." method="_on_settings_canceled"]
 [connection signal="pressed" from="SettingsWindow/Margin/Content/Buttons/TokenSaveButton" to="." method="_on_token_save_pressed"]
 [connection signal="close_requested" from="SettingsWindow" to="." method="_on_settings_canceled"]
