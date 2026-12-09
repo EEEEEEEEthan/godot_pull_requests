@@ -197,6 +197,16 @@ func _test_token_page() -> void:
 			"api 主机换成网页主机",
 			_Provider.token_page_url("github", "", "https://api.github.com"),
 			"https://github.com/settings/tokens")
+	# 本组的 site 与 fallback 都为空时必须落到 provider 默认站点，
+	# 不能因为 origin 属于别的 provider 就串过去（GitHub 组不该拿到 GitLab 自建站）。
+	_check(
+			"github 无 site 无 fallback 落默认",
+			_Provider.token_page_url("github", "", ""),
+			"https://github.com/settings/tokens")
+	_check(
+			"gitlab 无 site 无 fallback 落默认",
+			_Provider.token_page_url("gitlab", "", ""),
+			"https://gitlab.com/-/user_settings/personal_access_tokens")
 
 
 ## GitHub：URL 拼接（含 GHE）、字段归一化、checkout ref。

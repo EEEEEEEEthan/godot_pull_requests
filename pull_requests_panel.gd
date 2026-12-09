@@ -330,10 +330,16 @@ func _fill_provider_fields(provider: String) -> void:
 		_token_input.placeholder_text = "留空则读环境变量 " + str(
 				_Provider.ENV_TOKENS.get(provider, ""))
 	if is_instance_valid(_token_label_button):
+		# 回退站点只在本组确实对应 origin 时才用：否则 GitHub 组会拿到
+		# GitLab 自建站的地址，反之亦然。
+		var inferred: Dictionary = preview.get("inferred", {})
+		var fallback_site := ""
+		if str(inferred.get("provider", "")) == provider:
+			fallback_site = str(inferred.get("site", ""))
 		var page_url := _Provider.token_page_url(
 				provider,
 				str(preview.get("site", "")),
-				str(preview.get("inferred", {}).get("site", "")))
+				fallback_site)
 		_token_label_button.uri = page_url
 		_token_label_button.tooltip_text = "打开 %s" % page_url
 
