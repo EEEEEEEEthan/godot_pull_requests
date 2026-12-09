@@ -62,8 +62,10 @@ var _resolved_branches: Dictionary = {}
 var _last_error := ""
 ## 设置窗口里正在编辑的那一组（草稿）；空串表示跟随当前生效的 provider。
 var _draft_provider := ""
-## 两组的草稿值：{github: {token}, gitlab: {token}}。
+## 两组的草稿值：{github: {token}, gitlab: {token}}。窗口里改一处就立刻写回 EditorSettings。
 var _draft_groups: Dictionary = {}
+## token 输入逐字触发 text_changed，同一帧内的多次输入合并成一次重建。
+var _token_commit_queued := false
 ## 上一次看到的 EditorSettings 快照，用来判断「编辑器设置里被改了」。
 var _last_settings_snapshot := ""
 ## 面板自己在写 EditorSettings 时置位，避免 settings_changed 回调再触发一轮刷新。
@@ -132,10 +134,11 @@ func _yield_ui() -> bool:
 	return _still_alive()
 
 
+## 刷新中只锁刷新按钮；设置按钮始终可点——刷新途中也要能改 provider / token 并立刻生效。
 func _sync_refresh_button() -> void:
 	var disabled := _busy or _refreshing
 	_refresh_button.disabled = disabled
-	_settings_button.disabled = _refreshing
+	_settings_button.disabled = _busy
 	%RefreshIcon.modulate = Color(1, 1, 1, 0.4 if disabled else 1.0)
 
 
@@ -602,8 +605,12 @@ func _on_branch_item_selected(index: int) -> void:
 # ---- 列表刷新 ----
 
 func _refresh_prs() -> void:
-	if _refreshing or _cancelled or _busy:
+	if _cancelled or _busy:
 		return
+	# 刷新途中改 provider / token 会重启一轮：旧请求作废，按新配置重来。
+	if _refreshing:
+		_refreshing = false
+		_refresh_token += 1
 	if _api == null:
 		_apply_provider_config()
 	_refreshing = true
@@ -1152,8 +1159,8 @@ func _confirm_external_reload(node: Node) -> bool:
 
 # ---- 设置窗口 ----
 
-## 点工具栏齿轮：先把 EditorSettings 里两组的值都读进草稿，再打开窗口。
-## 窗口只显示当前生效那一组，另一组原样留在草稿里，保存时不丢。
+## 点工具栏齿轮：读一次 EditorSettings 回填窗口。窗口没有保存按钮，
+## 改了就写回 EditorSettings 并立刻重建客户端。
 func _on_settings_pressed() -> void:
 	if _cancelled:
 		return
@@ -1195,7 +1202,7 @@ func _fit_settings_window() -> void:
 	_settings_window.popup_centered(wanted)
 
 
-## 设置窗口内容的自然尺寸：两列表单 + 按钮，外加边距与标题栏。
+## 设置窗口内容的自然尺寸：两列表单，外加边距与标题栏。
 func _settings_preferred_size() -> Vector2:
 	var margin := _settings_window.get_node_or_null("Margin") as MarginContainer
 	if margin == null:
@@ -1203,78 +1210,87 @@ func _settings_preferred_size() -> Vector2:
 	var content := margin.get_node_or_null("Content") as VBoxContainer
 	if content == null:
 		return Vector2(480, 300)
-	var separation := float(content.get_theme_constant("separation"))
-	var height := 0.0
-	var width := 0.0
-	var stack: Array = []
 	var fields := content.get_node_or_null("Fields") as Control
+	var bounds := Vector2(480, 60)
 	if fields != null:
-		stack.append(fields)
-	var buttons := content.get_node_or_null("Buttons") as Control
-	if buttons != null:
-		stack.append(buttons)
-	for node in stack:
-		var bounds: Vector2 = (node as Control).get_combined_minimum_size()
-		height += bounds.y
-		width = max(width, bounds.x)
-	height += separation * max(0.0, float(stack.size() - 1))
+		bounds = fields.get_combined_minimum_size()
 	var vertical_margin := float(margin.get_theme_constant("margin_top")) \
 			+ float(margin.get_theme_constant("margin_bottom"))
 	var horizontal_margin := float(margin.get_theme_constant("margin_left")) \
 			+ float(margin.get_theme_constant("margin_right"))
 	# 窗口标题栏与边框。
-	return Vector2(width + horizontal_margin + 32.0, height + vertical_margin + 48.0)
+	return Vector2(bounds.x + horizontal_margin + 32.0, bounds.y + vertical_margin + 48.0)
 
 
-## 保存：把正在编辑的那一组写回它自己的键，另一组一个字都不碰。
-func _on_token_save_pressed() -> void:
-	var settings := EditorInterface.get_editor_settings()
-	_store_provider_fields()
-	var provider := _draft_provider if not _draft_provider.is_empty() else _Provider.DEFAULT_PROVIDER
-	_syncing_settings = true
-	settings.set_setting(_Provider.SETTING_PROVIDER, provider)
-	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group())
-	for key in _Provider.PROVIDER_KEYS:
-		settings.set_setting(_Provider.setting_name(provider, str(key)), str(group.get(key, "")))
-	_syncing_settings = false
-	_settings_window.hide()
-	_reload_api()
-	_refresh_prs()
-	_set_status("已保存 %s 一组设置（当前 provider：%s）" % [
-		"GitHub" if provider == _Provider.PROVIDER_GITHUB else "GitLab",
-		_provider_name(),
-	])
-
-
-## 取消：丢掉窗口里没保存的输入，重新按 EditorSettings 读回两组草稿并重建。
-func _on_settings_canceled() -> void:
+## 关闭窗口：输入已经即时写回，这里只负责收起窗口，不再有「保存 / 取消」分支。
+func _on_settings_close_requested() -> void:
 	if is_instance_valid(_settings_window):
 		_settings_window.hide()
-	_load_draft_groups()
+
+
+## token 输入框改动：立刻写进 EditorSettings 并重建客户端；同一 provider 下合并到下一帧，
+## 免得每敲一个字符就重建一次。只有输入值确实变了才动，回填时的 set 不会触发这里。
+func _on_token_text_changed(new_text: String) -> void:
+	if _cancelled or _draft_provider.is_empty():
+		return
+	var group: Dictionary = _draft_groups.get(_draft_provider, _Provider.empty_group())
+	if str(group.get("token", "")) == new_text.strip_edges():
+		return
+	_store_provider_fields()
+	_commit_settings()
+	if _token_commit_queued:
+		return
+	_token_commit_queued = true
+	_commit_token_deferred()
+
+
+func _commit_token_deferred() -> void:
+	await get_tree().process_frame
+	_token_commit_queued = false
+	if not _still_alive():
+		return
+	var provider := _draft_provider
 	_reload_api()
-	_fill_provider_fields(_draft_provider if not _draft_provider.is_empty() else _Provider.DEFAULT_PROVIDER)
+	_fill_provider_fields(provider)
 
 
-## 下拉就是配置组切换器：一选中就切到那一组，立刻重建客户端并按该组重拉列表。
-## 上一组没保存的输入只留在它自己的草稿里，切回来还在；不会串到新选中的组。
+## 失去焦点：输入框内容可能绕过 text_changed（例如 IME 上屏、程序化赋值），这里再确认一次。
+func _on_token_focus_exited() -> void:
+	if _cancelled or _draft_provider.is_empty():
+		return
+	_store_provider_fields()
+	_commit_settings()
+	_reload_api()
+
+
+## 把「正在编辑的那一组」的草稿一次性写回 EditorSettings，另一组一个字都不碰。
+func _commit_settings() -> void:
+	var settings := EditorInterface.get_editor_settings()
+	if settings == null:
+		return
+	var provider := _draft_provider if not _draft_provider.is_empty() else _Provider.DEFAULT_PROVIDER
+	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group())
+	_syncing_settings = true
+	settings.set_setting(_Provider.SETTING_PROVIDER, provider)
+	for key in _Provider.PROVIDER_KEYS:
+		var setting := _Provider.setting_name(provider, str(key))
+		var value := str(group.get(key, ""))
+		if not settings.has_setting(setting) or str(settings.get_setting(setting)) != value:
+			settings.set_setting(setting, value)
+	_syncing_settings = false
+	_last_settings_snapshot = _settings_snapshot()
+
+
+## 下拉就是配置组切换器：一选中就切到那一组，写回 EditorSettings、重建客户端并重拉列表。
 func _on_provider_selected(index: int) -> void:
 	if _cancelled:
 		return
-	_store_provider_fields()
 	var provider := _Provider.PROVIDER_GITLAB if index == 1 else _Provider.PROVIDER_GITHUB
 	_draft_provider = provider
-	var settings := EditorInterface.get_editor_settings()
-	_syncing_settings = true
-	settings.set_setting(_Provider.SETTING_PROVIDER, provider)
-	_syncing_settings = false
+	_commit_settings()
 	_reload_api()
 	_fill_provider_fields(provider)
-	# 上一轮刷新还没结束就作废它，免得旧 provider 的数据落到新列表上。
-	if _refreshing:
-		_refreshing = false
-		_refresh_token += 1
-		%RefreshIcon.rotation = 0.0
-		_sync_refresh_button()
+	# _refresh_prs 自己会把上一轮刷新作废，旧 provider 的数据不会落到新列表上。
 	_refresh_prs()
 
 

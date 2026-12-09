@@ -176,26 +176,11 @@ placeholder_text = "留空则读环境变量"
 secret = true
 caret_blink = true
 
-[node name="Buttons" type="HBoxContainer" parent="SettingsWindow/Margin/Content" unique_id=917342620]
-layout_mode = 2
-alignment = 2
-theme_override_constants/separation = 6
-
-[node name="TokenCancelButton" type="Button" parent="SettingsWindow/Margin/Content/Buttons" unique_id=917342621]
-unique_name_in_owner = true
-layout_mode = 2
-text = "取消"
-
-[node name="TokenSaveButton" type="Button" parent="SettingsWindow/Margin/Content/Buttons" unique_id=917342622]
-unique_name_in_owner = true
-layout_mode = 2
-text = "保存并刷新"
-
 [connection signal="pressed" from="Toolbar/RefreshButton" to="." method="_refresh_prs"]
 [connection signal="pressed" from="Toolbar/DefaultBranchButton" to="." method="checkout_default_branch"]
 [connection signal="pressed" from="Toolbar/SettingsButton" to="." method="_on_settings_pressed"]
 [connection signal="item_selected" from="Toolbar/BranchOptionButton" to="." method="_on_branch_item_selected"]
 [connection signal="item_selected" from="SettingsWindow/Margin/Content/Fields/ProviderOption" to="." method="_on_provider_selected"]
-[connection signal="pressed" from="SettingsWindow/Margin/Content/Buttons/TokenCancelButton" to="." method="_on_settings_canceled"]
-[connection signal="pressed" from="SettingsWindow/Margin/Content/Buttons/TokenSaveButton" to="." method="_on_token_save_pressed"]
-[connection signal="close_requested" from="SettingsWindow" to="." method="_on_settings_canceled"]
+[connection signal="text_changed" from="SettingsWindow/Margin/Content/Fields/TokenInput" to="." method="_on_token_text_changed"]
+[connection signal="focus_exited" from="SettingsWindow/Margin/Content/Fields/TokenInput" to="." method="_on_token_focus_exited"]
+[connection signal="close_requested" from="SettingsWindow" to="." method="_on_settings_close_requested"]

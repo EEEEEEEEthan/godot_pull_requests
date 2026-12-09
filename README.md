@@ -66,16 +66,19 @@ origin 属于哪个平台就按哪个平台走。设置里只有「当前用哪�
 工具栏最右的**齿轮**打开设置窗口。窗口尺寸按内容自动计算（宽取表单最小宽度，高取各行之和），
 再夹到屏幕可用区域与编辑器窗口的 90% 之内，所以窄窗口也不会裁切。
 
-窗口只有三项：**Provider 下拉、token 输入、取消 / 保存并刷新**。这两行放在同一个
+窗口只有两行：**Provider 下拉** 与 **token 输入**，放在同一个
 `GridContainer`（2 列）里：左列是 `Provider` 标签与 `token` 按钮，右列是下拉与输入框，列宽一致、左右对齐。
 token 那一行的标签 `token` 本身就是链接按钮，点它打开当前 provider 的 token 创建页
 （GitHub `/settings/tokens`，GitLab `/-/user_settings/personal_access_tokens`），不再另占一行。
 不显示解析摘要（生效 provider、仓库、主机、默认分支、token 状态、另一组是否已配置）。
 
-- 顶部 **Provider 下拉就是配置组切换器**：一选中就立刻切到那一组的配置并重拉列表，不用点保存、也不用重开面板；
-- 窗口里只显示、只编辑**当前这一组的 token**；仓库永远来自 origin；
-- 在 github 组里改了没保存的输入，切到 gitlab 组不会被带过去；切回来还在 github 组里；
-- 点 **保存并刷新** 把这一组写回 `pull_requests/<provider>/*`；另一组的键一个字都不动。
+**没有「保存 / 取消」按钮，改了就生效**：
+
+- 顶部 **Provider 下拉就是配置组切换器**：一选中就写回 `pull_requests/provider`、重建客户端并重拉列表；
+- token 输入在 `text_changed` / `focus_exited` 时写回 `pull_requests/<provider>/token`（同一帧的逐字输入合并成一次），
+  随即重建客户端；另一组的键一个字都不动；
+- 关窗口只是收起，不回滚也不写盘（写盘已经发生在每次改动时）。
+- 刷新列表时**只有刷新按钮变灰**：设置按钮照常可点，刷新途中改 provider / token 会作废旧请求并按新配置重拉。
 
 ### 切到 GitLab
 
