@@ -3,7 +3,7 @@ extends EditorPlugin
 
 ## Pull Requests 编辑器插件：在左侧底部 Dock 槽位展示打开的 PR（GitHub）或 MR（GitLab）。
 ## 设置按 provider 分组登记（`pull_requests/github/*`、`pull_requests/gitlab/*`），
-## 只有当前用哪个 provider 是全局项，默认 github；面板经 REST API 读写，不依赖 `gh`。
+## 只有当前用哪个 provider 是全局项，默认 github；GitHub 组还可选 gh CLI 或 REST + token。
 
 const _Provider := preload("pr_provider.gd")
 
@@ -29,6 +29,7 @@ func _enter_tree() -> void:
 	_dock.global = true
 
 	_panel = preload("pull_requests_panel.tscn").instantiate() as Control
+	# 先挂进场景树再定尺寸：面板里有 Window 子节点，脱离树时按「未显示」算，尺寸会算错。
 	_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -78,7 +79,8 @@ func _exit_tree() -> void:
 	_panel = null
 
 
-## 全局 provider + 每个 provider 一组 token；仓库地址一律从 origin 解析，不再进设置。
+## 全局 provider + 每个 provider 一组 token；GitHub 组另有认证方式（auth）。
+## 仓库地址一律从 origin 解析，不再进设置。
 func _register_settings() -> void:
 	var settings := EditorInterface.get_editor_settings()
 	_register_setting(settings, _Provider.SETTING_PROVIDER, _Provider.DEFAULT_PROVIDER, {
@@ -86,6 +88,17 @@ func _register_settings() -> void:
 		"hint": PROPERTY_HINT_ENUM,
 		"hint_string": _Provider.SETTING_PROVIDER_HINT,
 	})
+	# GitHub 的认证方式：gh CLI 还是 REST + token，默认 token（没装 gh 也不受影响）。
+	_register_setting(
+			settings,
+			_Provider.setting_name(_Provider.PROVIDER_GITHUB, "auth"),
+			_Provider.DEFAULT_AUTH,
+			{
+				"type": TYPE_STRING,
+				"hint": PROPERTY_HINT_ENUM,
+				"hint_string": _Provider.SETTING_AUTH_HINT,
+			},
+	)
 	for provider in _Provider.PROVIDERS:
 		var label := "GitHub" if str(provider) == _Provider.PROVIDER_GITHUB else "GitLab"
 		_register_setting(
