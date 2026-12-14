@@ -3,8 +3,9 @@ extends RefCounted
 
 ## provider 配置解析：每个 provider 各有独立的一组设置，互不串值。
 ##
-## 每个 provider 只存 `token`，键名形如 `pull_requests/github/token`、
-## `pull_requests/gitlab/token`；只有「当前用哪个 provider」是全局的
+## 每个 provider 都存 `token`，键名形如 `pull_requests/github/token`、
+## `pull_requests/gitlab/token`；GitHub 组多一个 `auth`（`gh` / `token`），
+## 决定远端读写走 `gh` CLI 还是 REST；只有「当前用哪个 provider」是全局的
 ## （`pull_requests/provider`，默认 github）。
 ##
 ## 仓库地址不再进设置：一律从 origin 远程解析，provider 也优先由 origin 推断。
@@ -19,8 +20,18 @@ const PROVIDER_GITLAB := "gitlab"
 const SETTING_PROVIDER := "pull_requests/provider"
 const PROVIDERS := [PROVIDER_GITHUB, PROVIDER_GITLAB]
 
+## GitHub 的认证方式：走 `gh` CLI，还是走 REST + token。
+## 默认 token，避免没装 gh 的环境升级后突然读不到列表。
+const AUTH_GH := "gh"
+const AUTH_TOKEN := "token"
+const AUTH_MODES := [AUTH_GH, AUTH_TOKEN]
+const DEFAULT_AUTH := AUTH_TOKEN
+const SETTING_AUTH_HINT := "gh,token"
+
 ## 每个 provider 各自一组，键名 = 组前缀 + "/" + 下面这些。
+## 认证方式只有 GitHub 组有，见 keys_for。
 const PROVIDER_KEYS := ["token"]
+const GITHUB_KEYS := ["auth", "token"]
 
 ## 旧版本用过的键；启动时直接删掉，不报错。
 const LEGACY_KEYS := ["repo", "host", "project_path", "default_branch"]
@@ -50,6 +61,21 @@ static func normalize_provider(value: String) -> String:
 	return name if is_known_provider(name) else DEFAULT_PROVIDER
 
 
+## 某一组有哪些键：GitHub 组多一个 `auth`。
+static func keys_for(provider: String) -> Array:
+	return GITHUB_KEYS if normalize_provider(provider) == PROVIDER_GITHUB else PROVIDER_KEYS
+
+
+## 认不认这个认证方式（只有 GitHub 有；不认的值一律回落到默认 token）。
+static func is_known_auth(value: String) -> bool:
+	return AUTH_MODES.has(value.strip_edges().to_lower())
+
+
+static func normalize_auth(value: String) -> String:
+	var mode := value.strip_edges().to_lower()
+	return mode if is_known_auth(mode) else DEFAULT_AUTH
+
+
 ## 组前缀：`pull_requests/github` / `pull_requests/gitlab`。
 static func group_prefix(provider: String) -> String:
 	return "pull_requests/" + normalize_provider(provider)
@@ -60,16 +86,19 @@ static func setting_name(provider: String, key: String) -> String:
 	return group_prefix(provider) + "/" + key
 
 
-## 一组空值，字段与 PROVIDER_KEYS 一致。
-static func empty_group() -> Dictionary:
-	return {"token": ""}
+## 一组空值，字段与 keys_for 一致（token 永远在）。
+static func empty_group(provider: String = PROVIDER_GITHUB) -> Dictionary:
+	var group := {"token": ""}
+	if normalize_provider(provider) == PROVIDER_GITHUB:
+		group["auth"] = DEFAULT_AUTH
+	return group
 
 
-## 需要登记 / 快照的全部设置键名（全局 provider + 两组的 repo / token）。
+## 需要登记 / 快照的全部设置键名（全局 provider + 两组的 token，外加 GitHub 的 auth）。
 static func setting_names() -> PackedStringArray:
 	var names := PackedStringArray([SETTING_PROVIDER])
 	for provider in PROVIDERS:
-		for key in PROVIDER_KEYS:
+		for key in keys_for(str(provider)):
 			names.append(setting_name(str(provider), str(key)))
 	return names
 
@@ -184,11 +213,11 @@ static func provider_for_host(host: String) -> String:
 	return PROVIDER_GITLAB
 
 
-## 读全部设置：`provider` 是当前选中的，`groups` 是两组各自的值（只有 token）。
+## 读全部设置：`provider` 是当前选中的，`groups` 是两组各自的值（token，GitHub 另有 auth）。
 static func read_settings() -> Dictionary:
 	var result := {"provider": "", "groups": {}}
 	for provider in PROVIDERS:
-		result["groups"][str(provider)] = empty_group()
+		result["groups"][str(provider)] = empty_group(str(provider))
 	if not Engine.is_editor_hint():
 		return result
 	var settings := EditorInterface.get_editor_settings()
@@ -199,16 +228,18 @@ static func read_settings() -> Dictionary:
 	for provider in PROVIDERS:
 		var name := str(provider)
 		var group: Dictionary = result["groups"][name]
-		for key in PROVIDER_KEYS:
+		for key in keys_for(name):
 			var setting := setting_name(name, str(key))
 			if settings.has_setting(setting):
 				group[key] = str(settings.get_setting(setting)).strip_edges()
+		if group.has("auth"):
+			group["auth"] = normalize_auth(str(group["auth"]))
 	return result
 
 
-## 按当前 provider 解析出最终配置：仓库一律来自 origin，设置里只有 token。
+## 按当前 provider 解析出最终配置：仓库一律来自 origin，认证方式是 GitHub 组的 auth（默认 token）。
 ## 返回 {provider, group, groups, repo, repo_kind, scheme, host, hostname, port, site,
-##       project_path, project_path_from_origin, token, token_source, inferred,
+##       project_path, project_path_from_origin, token, token_source, auth, auth_source, inferred,
 ##       origin_url, other_group_configured, error}。
 static func resolve(origin_url: String, settings: Dictionary = {}) -> Dictionary:
 	var used := settings if not settings.is_empty() else read_settings()
@@ -220,7 +251,7 @@ static func resolve(origin_url: String, settings: Dictionary = {}) -> Dictionary
 		if is_known_provider(str(origin.get("provider", ""))):
 			provider = str(origin.get("provider", ""))
 	var groups: Dictionary = used.get("groups", {})
-	var group: Dictionary = groups.get(provider, empty_group())
+	var group: Dictionary = groups.get(provider, empty_group(provider))
 
 	var repo := origin_url.strip_edges()
 	var project_path := ""
@@ -249,6 +280,16 @@ static func resolve(origin_url: String, settings: Dictionary = {}) -> Dictionary
 			if not token.is_empty():
 				token_source = env_name
 
+	# 认证方式只有 GitHub 有；GitLab 永远走 REST token，这里给空串。
+	var auth := ""
+	var auth_source := ""
+	if provider == PROVIDER_GITHUB:
+		auth = normalize_auth(str(group.get("auth", "")))
+		auth_source = "设置"
+		# 选了 gh CLI 却没有 token：能拿到的 gh 登录态就是实际凭据来源。
+		if auth == AUTH_GH and token.is_empty():
+			auth_source = "gh CLI"
+
 	var error := ""
 	if project_path.is_empty():
 		error = "还没有可用的 %s 仓库：请把 origin 指向它" % provider
@@ -268,6 +309,8 @@ static func resolve(origin_url: String, settings: Dictionary = {}) -> Dictionary
 		"project_path_from_origin": from_origin,
 		"token": token,
 		"token_source": token_source,
+		"auth": auth,
+		"auth_source": auth_source,
 		"inferred": origin,
 		"origin_url": origin_url.strip_edges(),
 		"other_group_configured": has_group_values(groups, other_provider(provider)),
@@ -279,10 +322,17 @@ static func other_provider(provider: String) -> String:
 	return PROVIDER_GITLAB if normalize_provider(provider) == PROVIDER_GITHUB else PROVIDER_GITHUB
 
 
-## 这一组是否填过东西（有 token 就算配过）。
+## 这一组是否填过东西（填了 token 就算配过；GitHub 选了 gh CLI 也算，因为凭据在 gh 里）。
 static func has_group_values(groups: Dictionary, provider: String) -> bool:
 	var group: Dictionary = groups.get(normalize_provider(provider), {})
-	return not str(group.get("token", "")).strip_edges().is_empty()
+	if not str(group.get("token", "")).strip_edges().is_empty():
+		return true
+	return normalize_auth(str(group.get("auth", ""))) == AUTH_GH
+
+
+## git remote URL → `owner/repo`；解析不出返回空串（`gh -R` 不接受别的写法）。
+static func repo_slug(origin_url: String) -> String:
+	return str(parse_repo(origin_url).get("project_path", ""))
 
 
 ## token 生成页：GitHub 是站点 /settings/tokens，GitLab 是 /-/user_settings/personal_access_tokens。
