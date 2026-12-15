@@ -10,6 +10,7 @@ extends SceneTree
 
 const _Provider := preload("../pr_provider.gd")
 const _GitHubApi := preload("../github_api.gd")
+const _GitHubGhApi := preload("../github_gh_api.gd")
 const _GitLabApi := preload("../gitlab_api.gd")
 
 var _failed := 0
@@ -21,6 +22,8 @@ func _initialize() -> void:
 	_test_setting_keys()
 	_test_repo_from_origin()
 	_test_provider_isolation()
+	_test_github_auth_mode()
+	_test_github_gh_api()
 	_test_default_branch_parsing()
 	_test_token_page()
 	_test_github_normalize()
@@ -42,8 +45,8 @@ func _check(name: String, actual: Variant, expected: Variant) -> void:
 ## 用两组独立 settings 拼一个 resolve 的输入。
 func _settings(provider: String, github: Dictionary = {}, gitlab: Dictionary = {}) -> Dictionary:
 	var groups := {
-		"github": _Provider.empty_group(),
-		"gitlab": _Provider.empty_group(),
+		"github": _Provider.empty_group("github"),
+		"gitlab": _Provider.empty_group("gitlab"),
 	}
 	for key in github.keys():
 		groups["github"][key] = str(github[key])
@@ -100,7 +103,10 @@ func _test_setting_keys() -> void:
 			_Provider.setting_name("gitlab", "token"),
 			"pull_requests/gitlab/token")
 	var names := _Provider.setting_names()
-	_check("键总数（1 全局 + 2×1）", names.size(), 3)
+	_check("键总数（1 全局 + github 2 + gitlab 1）", names.size(), 4)
+	_check("github auth 键", _Provider.setting_name("github", "auth"), "pull_requests/github/auth")
+	_check("auth 默认 token", _Provider.DEFAULT_AUTH, "token")
+	_check("gitlab 组没有 auth 键", _Provider.keys_for("gitlab").has("auth"), "false")
 	_check("没有 repo 键", names.has("pull_requests/github/repo"), "false")
 	_check("没有 host 键", names.has("pull_requests/github/host"), "false")
 	_check("没有 default_branch 键", names.has("pull_requests/github/default_branch"), "false")
@@ -151,6 +157,101 @@ func _test_provider_isolation() -> void:
 
 	var lonely := _Provider.resolve(origin, _settings("gitlab", {"token": "gh-token"}))
 	_check("gitlab 组不借用 github 的 token", lonely["token"], "")
+
+
+## 认证方式只在 GitHub 组：默认 token，认 gh / token，别的值回落 token；GitLab 恒为空。
+func _test_github_auth_mode() -> void:
+	var origin := "https://github.com/o/r.git"
+	var defaulted := _Provider.resolve(origin, _settings("github"))
+	_check("auth 默认 token", defaulted["auth"], "token")
+	_check("GitLab 组没有 auth", _Provider.resolve(origin, _settings("gitlab"))["auth"], "")
+
+	var gh := _Provider.resolve(origin, _settings("github", {"auth": "gh"}))
+	_check("github 选 gh", gh["auth"], "gh")
+	_check("gh 模式没 token 时来源是 gh CLI", gh["auth_source"], "gh CLI")
+
+	var with_token := _Provider.resolve(origin, _settings("github", {"auth": "gh", "token": "t"}))
+	_check("gh 模式只影响认证，不改 token 回落", with_token["token"], "t")
+
+	var bogus := _Provider.resolve(origin, _settings("github", {"auth": "ssh-key"}))
+	_check("未知 auth 回落 token", bogus["auth"], "token")
+	_check("auth 大小写不敏感", _Provider.normalize_auth(" GH "), "gh")
+
+	# 选了 gh CLI 没填 token，也算这一组配过（凭据在 gh 自己的登录态里）。
+	_check(
+			"gh 组算已配置",
+			_Provider.has_group_values({"github": {"auth": "gh", "token": ""}}, "github"),
+			"true")
+	_check(
+			"默认 token 且空 token 不算已配置",
+			_Provider.has_group_values({"github": {"auth": "token", "token": ""}}, "github"),
+			"false")
+
+
+## gh 模式：`-R owner/repo` 从 origin 解析；列表归一化与 REST 走同一套字段。
+func _test_github_gh_api() -> void:
+	var api := _GitHubGhApi.new()
+	api.configure("github", "https://github.com", "o/r", "")
+	var unconfigured := _GitHubGhApi.new()
+	_check("gh 继承 REST 版", api is _GitHubApi, "true")
+	_check("gh repo slug", api.repo_slug(), "o/r")
+	# 没有仓库路径时必须提前失败，不往下跑 gh。
+	_check("gh 缺仓库路径报错", str(unconfigured.repo_slug()).is_empty(), "true")
+	unconfigured.free()
+	api.free()
+
+	var list_api := _GitHubGhApi.new()
+	list_api.configure("github", "", "o/r", "")
+	# gh pr list --json 的原始对象形态 → 面板字段（列表里没有 mergeable）。
+	var summary: Dictionary = list_api.normalize_list_item({
+		"number": 9,
+		"title": "加认证方式",
+		"url": "https://github.com/o/r/pull/9",
+		"headRefName": "cursor/auth-1",
+		"baseRefName": "main",
+		"isDraft": false,
+		"author": {"login": "ethan"},
+		"headRefOid": "abc123",
+		"body": "说明",
+	})
+	_check("gh 列表编号", summary["number"], "9")
+	_check("gh 列表 display_id", summary["display_id"], "#9")
+	_check("gh 列表 head", summary["head_branch"], "cursor/auth-1")
+	_check("gh 列表作者", summary["author"], "ethan")
+	_check("gh 列表没有合并状态（留给补详情）", summary.has("mergeable"), "false")
+	# gh pr view 的详情形态：mergeable 是字符串，折叠成三态由共用的 _normalize 负责。
+	var view := list_api._from_view({
+		"number": 9,
+		"title": "加认证方式",
+		"url": "https://github.com/o/r/pull/9",
+		"headRefName": "cursor/auth-1",
+		"baseRefName": "main",
+		"isDraft": true,
+		"author": {"login": "ethan"},
+		"headRefOid": "abc123",
+		"body": "说明",
+		"mergeable": "CONFLICTING",
+		"additions": 3,
+		"deletions": 1,
+		"changedFiles": 2,
+	})
+	var detail: Dictionary = list_api._normalize(view)
+	_check("gh 详情 draft", detail["draft"], "true")
+	_check("gh 详情冲突", detail["mergeable"], "CONFLICTING")
+	_check("gh 详情变更行", detail["additions"], "3")
+	_check("gh 详情可合并", list_api._normalize(list_api._from_view({
+		"mergeable": "MERGEABLE",
+	}))["mergeable"], "MERGEABLE")
+	_check("gh 详情 mergeable 未知", list_api._normalize(list_api._from_view({
+		"mergeable": "UNKNOWN",
+	}))["mergeable"], "UNKNOWN")
+	_check("gh 详情 CI 从 rollup 折出来", list_api._has_failed_check({
+		"statusCheckRollup": [{"conclusion": "SUCCESS"}, {"conclusion": "FAILURE"}],
+	}), "true")
+	_check("gh CI 成功不报失败", list_api._has_failed_check({
+		"statusCheckRollup": [{"conclusion": "SUCCESS"}],
+	}), "false")
+	list_api.free()
 
 
 ## 默认分支只有自动解析：symbolic-ref 与 `git remote show` 两条兜底。

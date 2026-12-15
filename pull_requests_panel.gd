@@ -20,6 +20,7 @@ const _REMOTE_ORIGIN := "origin"
 
 const _Provider := preload("pr_provider.gd")
 const _GitHubApi := preload("github_api.gd")
+const _GitHubGhApi := preload("github_gh_api.gd")
 const _GitLabApi := preload("gitlab_api.gd")
 const _PrRow := preload("pr_row.gd")
 const _PR_ROW_SCENE := preload("pr_row.tscn")
@@ -201,11 +202,13 @@ func _apply_provider_config() -> void:
 	_project_path = str(config.get("project_path", ""))
 	var provider := str(config.get("provider", _Provider.DEFAULT_PROVIDER))
 	# 用 site（含 scheme 与端口）当客户端主机，裸路径时退回 origin 的主机，再退回空（用 provider 默认）。
+	# GitHub 的认证方式（默认 token）：gh CLI 走 github_gh_api.gd，token 走 REST。
+	var auth := str(config.get("auth", ""))
 	var host := str(config.get("site", ""))
 	if host.is_empty():
 		host = str(config.get("host", ""))
 	var token := str(config.get("token", ""))
-	_api = _make_api(provider)
+	_api = _make_api(provider, auth)
 	_api.name = "PullRequestsApi"
 	add_child(_api)
 	_api.configure(provider, host, _project_path, token)
@@ -232,9 +235,12 @@ func _read_origin_url() -> String:
 	return str(result["output"]).strip_edges()
 
 
-func _make_api(provider: String) -> Node:
+func _make_api(provider: String, auth: String = "") -> Node:
 	if provider == _Provider.PROVIDER_GITLAB:
 		return _GitLabApi.new()
+	# gh 模式不读设置里的 token，凭据全交给 gh 自己的登录态。
+	if auth == _Provider.AUTH_GH:
+		return _GitHubGhApi.new()
 	return _GitHubApi.new()
 
 
@@ -326,8 +332,9 @@ func _preview_group(provider: String) -> Dictionary:
 ## 把某一组的 token 草稿写进输入框，顺带更新「token」按钮要打开的创建页；
 ## 另一组不受影响。仓库地址不在这里出现——一律走 origin。
 func _fill_provider_fields(provider: String) -> void:
-	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group())
+	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group(provider))
 	var preview := _preview_group(provider)
+	_sync_auth_fields(provider, _Provider.normalize_auth(str(group.get("auth", _Provider.DEFAULT_AUTH))))
 	if is_instance_valid(_token_input):
 		_token_input.text = str(group.get("token", ""))
 		_token_input.placeholder_text = "留空则读环境变量 " + str(
@@ -347,14 +354,66 @@ func _fill_provider_fields(provider: String) -> void:
 		_token_label_button.tooltip_text = "打开 %s" % page_url
 
 
+## 认证方式那一行 + token 那一行的显隐：GitLab 组没有认证行；
+## GitHub 组选 gh CLI 时把 token 整行藏起来，选 token 时才出现。
+## 两行的标签都留在 GridContainer 里，只是 visible=false——这样列宽与对齐不变。
+func _sync_auth_fields(provider: String, auth: String) -> void:
+	var is_github := provider == _Provider.PROVIDER_GITHUB
+	# 不用 @onready 强类型引用：@tool 下按类型找节点偶尔会漏掉，这里按名字取最稳。
+	var auth_label := _settings_root().get_node_or_null("AuthLabel") as Control
+	var auth_option := _settings_root().get_node_or_null("AuthOption") as OptionButton
+	if is_instance_valid(auth_label):
+		auth_label.visible = is_github
+	if is_instance_valid(auth_option):
+		auth_option.visible = is_github
+		var index := 0 if _Provider.normalize_auth(auth) == _Provider.AUTH_GH else 1
+		if auth_option.selected != index:
+			auth_option.select(index)
+	var show_token := (not is_github) or _Provider.normalize_auth(auth) == _Provider.AUTH_TOKEN
+	# token 那一行：标签是 MarginContainer（TokenLabelRow），输入框是 LineEdit，两个一起显隐。
+	var token_row := _settings_root().get_node_or_null("TokenLabelRow") as Control
+	if is_instance_valid(token_row):
+		token_row.visible = show_token
+	if is_instance_valid(_token_input):
+		_token_input.visible = show_token
+
+
+## 设置窗口里那个 2 列 GridContainer（Fields）；找不到时返回面板自己，节点查找安全失败。
+func _settings_root() -> Node:
+	if not is_instance_valid(_settings_window):
+		return self
+	var margin := _settings_window.get_node_or_null("Margin")
+	if margin == null:
+		return self
+	var content := margin.get_node_or_null("Content")
+	if content == null:
+		return self
+	var fields := content.get_node_or_null("Fields")
+	return fields if fields != null else self
+
+
+## 认证方式下拉当前的选中项（按节点名取，和 _sync_auth_fields 一致）。
+func _selected_auth() -> String:
+	var auth_option := _settings_root().get_node_or_null("AuthOption") as OptionButton
+	if is_instance_valid(auth_option):
+		return _Provider.AUTH_GH if auth_option.selected == 0 else _Provider.AUTH_TOKEN
+	return _Provider.DEFAULT_AUTH
+
+
 ## 把 token 收进「正在编辑的那一组」的草稿。
 func _store_provider_fields() -> void:
 	var provider := _draft_provider
 	if provider.is_empty():
 		provider = _Provider.DEFAULT_PROVIDER
-	_draft_groups[provider] = {
-		"token": _token_input.text.strip_edges(),
-	}
+	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group(provider)).duplicate(true)
+	group["token"] = _token_input.text.strip_edges()
+	# 认证方式只有 GitHub 组有，GitLab 组不要凭空塞一个键。
+	if provider == _Provider.PROVIDER_GITHUB:
+		group["auth"] = _selected_auth()
+	_draft_groups[provider] = group
+
+## 下拉当前选的认证方式；拿不到时回落默认 token。
+
 
 
 # ---- git / 进程 ----
@@ -655,8 +714,6 @@ func _load_repository_info() -> void:
 			_merge_method = "merge"
 		_update_default_branch_button()
 		return
-	# API 不可用（无 token / 网络 / 私有仓库）：退回 git 的本地推断。
-	_resolve_default_branch_from_git()
 
 
 ## 兜底 1：origin/HEAD 的符号引用；兜底 2：`git remote show origin` 的 HEAD branch 行。
@@ -1233,7 +1290,7 @@ func _on_settings_close_requested() -> void:
 func _on_token_text_changed(new_text: String) -> void:
 	if _cancelled or _draft_provider.is_empty():
 		return
-	var group: Dictionary = _draft_groups.get(_draft_provider, _Provider.empty_group())
+	var group: Dictionary = _draft_groups.get(_draft_provider, _Provider.empty_group(_draft_provider))
 	if str(group.get("token", "")) == new_text.strip_edges():
 		return
 	_store_provider_fields()
@@ -1271,16 +1328,34 @@ func _commit_settings() -> void:
 	if settings == null:
 		return
 	var provider := _draft_provider if not _draft_provider.is_empty() else _Provider.DEFAULT_PROVIDER
-	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group())
+	var group: Dictionary = _draft_groups.get(provider, _Provider.empty_group(provider))
 	_syncing_settings = true
 	settings.set_setting(_Provider.SETTING_PROVIDER, provider)
-	for key in _Provider.PROVIDER_KEYS:
+	for key in _Provider.keys_for(provider):
 		var setting := _Provider.setting_name(provider, str(key))
-		var value := str(group.get(key, ""))
+		var value := str(group.get(key, _Provider.DEFAULT_AUTH if str(key) == "auth" else ""))
+		if str(key) == "auth":
+			value = _Provider.normalize_auth(value)
 		if not settings.has_setting(setting) or str(settings.get_setting(setting)) != value:
 			settings.set_setting(setting, value)
 	_syncing_settings = false
 	_last_settings_snapshot = _settings_snapshot()
+
+
+## 认证方式下拉：只影响 GitHub 组。写回 `pull_requests/github/auth`，
+## 立刻藏 / 显 token 行，并按新客户端重建、重拉列表。
+func _on_auth_selected(index: int) -> void:
+	if _cancelled:
+		return
+	# 只有 GitHub 组有这一行；切到 GitLab 时下拉被藏起来，忽略迟到信号。
+	if not _draft_provider.is_empty() and _draft_provider != _Provider.PROVIDER_GITHUB:
+		return
+	_draft_provider = _Provider.PROVIDER_GITHUB
+	_store_provider_fields()
+	_commit_settings()
+	_sync_auth_fields(_draft_provider, _selected_auth())
+	_reload_api()
+	_refresh_prs()
 
 
 ## 下拉就是配置组切换器：一选中就切到那一组，写回 EditorSettings、重建客户端并重拉列表。
@@ -1323,7 +1398,7 @@ func _load_draft_groups() -> void:
 	_draft_groups = {}
 	for provider in _Provider.PROVIDERS:
 		var name := str(provider)
-		_draft_groups[name] = _Provider.empty_group()
+		_draft_groups[name] = _Provider.empty_group(name)
 		if groups.has(name):
 			_draft_groups[name] = (groups[name] as Dictionary).duplicate(true)
 

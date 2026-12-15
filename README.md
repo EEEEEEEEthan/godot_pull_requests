@@ -46,13 +46,22 @@ git submodule add https://github.com/EEEEEEEEthan/godot_pull_requests.git addons
 ## 设置：按 provider 分组，只存 token
 
 **仓库地址不写进设置**：一律从 `origin` 远程解析（scheme / host / 端口 / 项目路径全在里面），
-origin 属于哪个平台就按哪个平台走。设置里只有「当前用哪个 provider」和每组一个 token：
+origin 属于哪个平台就按哪个平台走。设置里只有「当前用哪个 provider」、GitHub 的认证方式和每组一个 token：
 
 | 设置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `pull_requests/provider` | `github` | **全局**，只决定当前用哪个 provider。没显式选过就按 origin 推断 |
-| `pull_requests/github/token` | 空 | GitHub token。留空读 `GITHUB_TOKEN` |
+| `pull_requests/github/auth` | `token` | GitHub 认证方式：`gh` = 走 `gh` CLI；`token` = 走 REST + token |
+| `pull_requests/github/token` | 空 | GitHub token（仅 `token` 模式用）。留空读 `GITHUB_TOKEN` |
 | `pull_requests/gitlab/token` | 空 | GitLab token。留空读 `GITLAB_TOKEN` |
+
+### GitHub 的两种认证方式
+
+- **gh CLI**：所有 GitHub 请求都改走 `gh`（`gh pr list` / `gh pr view` / `gh pr merge` / `gh repo view` 等），
+  自动带上 `-R owner/repo`（从 `origin` 解析）。需要本机已 `gh auth login`，插件不读 token。
+- **token**：和以前一样走 REST `/repos/{owner}/{repo}/...`，token 取设置或 `GITHUB_TOKEN`。
+
+默认 `token`，没装 gh 的机器不受影响；GitLab 没有这个选项，永远只显示 Token 行。
 
 **没有仓库地址 / host / 默认分支字段**：
 
@@ -66,9 +75,9 @@ origin 属于哪个平台就按哪个平台走。设置里只有「当前用哪�
 工具栏最右的**齿轮**打开设置窗口。窗口尺寸按内容自动计算（宽取表单最小宽度，高取各行之和），
 再夹到屏幕可用区域与编辑器窗口的 90% 之内，所以窄窗口也不会裁切。
 
-窗口只有两行：**Provider 下拉** 与 **Token 输入**，放在同一个
-`GridContainer`（2 列）里：左列是 `Provider` 标签与 `Token` 按钮（`alignment = 0` 左对齐），
-右列是下拉与输入框，列宽一致、左右对齐。
+窗口按 provider 显示两到三行：**Provider 下拉**、GitHub 专有的**认证方式下拉**、**Token 输入**，放在同一个
+`GridContainer`（2 列）里：左列是标签（`alignment = 0` 左对齐），右列是下拉与输入框，列宽一致、左右对齐。
+认证方式选 `gh CLI` 时 Token 行整行隐藏，选 `token` 时显示；切到 GitLab 时该下拉隐藏、只留 Token 行。
 token 那一行的标签 `Token` 本身就是链接按钮，点它打开当前 provider 的 token 创建页
 （GitHub `/settings/tokens`，GitLab `/-/user_settings/personal_access_tokens`），不再另占一行。
 不显示解析摘要（生效 provider、仓库、主机、默认分支、token 状态、另一组是否已配置）。
@@ -76,6 +85,7 @@ token 那一行的标签 `Token` 本身就是链接按钮，点它打开当前 p
 **没有「保存 / 取消」按钮，改了就生效**：
 
 - 顶部 **Provider 下拉就是配置组切换器**：一选中就写回 `pull_requests/provider`、重建客户端并重拉列表；
+- **认证方式下拉**同理：写回 `pull_requests/github/auth`、立刻同步 Token 行显隐、重建客户端并重拉列表；
 - token 输入在 `text_changed` / `focus_exited` 时写回 `pull_requests/<provider>/token`（同一帧的逐字输入合并成一次），
   随即重建客户端；逐字输入时只重建、不回填输入框（否则光标会被顶回开头），失焦后再重拉一次列表；
   另一组的键一个字都不动；
@@ -125,6 +135,8 @@ token 那一行的标签 `Token` 本身就是链接按钮，点它打开当前 p
   等待与回调都在编辑器主线程，不阻塞编辑器，也不会让工作线程碰场景树。
 - `github_api.gd` / `gitlab_api.gd`：两个 provider 的 URL 与字段映射，
   输出同一套字段（`number` / `head_branch` / `base_branch` / `draft` / `mergeable` …），UI 不区分 provider。
+- `github_gh_api.gd`：继承 `github_api.gd`，只覆写「怎么发请求」与「怎么把 `gh --json` 的字段映射成同一套字段」，
+  所以 gh CLI 模式与 REST 模式对 UI 完全等价。
 - `pull_requests_panel.gd`：列表、确认框、破坏性 git 流程、设置窗口与 EditorSettings 同步。
 - 原有 @tool 安全模式保留：`_still_alive()`、`_busy`、刷新 token 防竞态、破坏性操作确认框。
 

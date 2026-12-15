@@ -2,7 +2,7 @@
 extends "pr_api_base.gd"
 
 ## GitHub 的 REST 客户端：只要 token 就能跑，不依赖 `gh`。
-## 列表 / 详情 / 合并 / 关闭 / 草稿切换 / 仓库设置全走 REST；
+## 合并 / 关闭 / 草稿切换 / 仓库设置全走 REST；gh CLI 版见 github_gh_api.gd。
 ## 草稿切换 REST 不支持，用 GraphQL 的 convertPullRequestToDraft 与 markPullRequestReadyForReview。
 
 const DEFAULT_API_HOST := "https://api.github.com"
@@ -192,7 +192,7 @@ func api_base() -> String:
 	return site + "/api/v3"
 
 
-## GitHub 原始 PR 对象 → 面板统一的字段。
+## 统一字段 → 面板用；GitHub REST 与 gh CLI 两个来源都走这里，保证 UI 不区分数据源。
 func _normalize(pr: Dictionary) -> Dictionary:
 	var fields := base_pull_fields()
 	var number := int(pr.get("number", 0))

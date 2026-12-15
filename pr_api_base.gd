@@ -131,6 +131,26 @@ func checkout_ref(_number: int, _head_branch: String) -> String:
 	return ""
 
 
+## 原始列表项 → 面板字段；GitHub REST 与 gh CLI 共用这份归一化。
+func normalize_item(raw: Dictionary) -> Dictionary:
+	return raw
+
+
+## 原始列表项 → 面板字段；子类可在这里补列表里没有、但归一化后能拿到的状态。
+func normalize_list_item(raw: Dictionary) -> Dictionary:
+	return normalize_item(raw)
+
+
+## 列表返回后逐个补详情（子类按需覆盖：例如 gh 没有 REST 的 mergeable，只能再查一次）。
+func enrich_item(pr: Dictionary) -> Dictionary:
+	return _success(pr)
+
+
+## PR / MR 编号 → 统一字段（供详情使用）。
+func normalize_number(number: int) -> int:
+	return number
+
+
 ## 归一化后的公共字段，两个 provider 都补上自己那部分。
 func base_pull_fields() -> Dictionary:
 	return {
