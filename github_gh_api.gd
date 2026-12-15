@@ -7,9 +7,6 @@ extends "github_api.gd"
 ## 与 REST 版输出同一套字段，面板不区分数据源。差别只在拿数据的方式：
 ## - `gh pr list --json` 没有 mergeable，列表返回后再逐个 `gh pr view` 补状态；
 ## - 合并用 `gh pr merge`，关闭用 `gh pr close`，草稿切换仍走 GraphQL（gh 没有对应子命令）。
-##
-## gh 子进程是阻塞的（OS.execute 不走 shell），所以这里像 REST 版一样先 `await` 一帧
-## 再执行：请求期间编辑器界面照常重绘，和走 HTTP 时的行为一致。
 
 ## 最近一次 gh 失败原文，方便面板在状态里给出 gh 的报错。
 var last_error := ""
@@ -202,6 +199,26 @@ func _has_failed_check(view: Dictionary) -> bool:
 	return false
 
 
+## 每次请求独立持有任务，切换配置释放客户端后仍能回收任务。
+class GhRequest extends RefCounted:
+	signal completed
+
+	var output: Array = []
+	var exit_code := -1
+	var task_id: int
+
+	func start(args: PackedStringArray) -> void:
+		task_id = WorkerThreadPool.add_task(_execute.bind(args))
+
+	func _execute(args: PackedStringArray) -> void:
+		exit_code = OS.execute("gh", args, output, true)
+		_finish.call_deferred()
+
+	func _finish() -> void:
+		WorkerThreadPool.wait_for_task_completion(task_id)
+		completed.emit()
+
+
 ## gh 子命令对参数顺序敏感：`-R owner/repo` 只能跟 pr 这类子命令（`gh pr list -R ...`），
 ## 放在 `gh` 后面会被当成顶层 flag，所以这里插在子命令之后。
 ## `with_repo` 为 false 时由调用方自己给出仓库位置参数（例如 `gh repo view <owner/repo>`）。
@@ -213,18 +230,18 @@ func request_gh(arguments: Array, with_repo: bool = true) -> Dictionary:
 		return _failure("origin 解析出的仓库路径不是 owner/repo：%s" % slug)
 	if arguments.is_empty():
 		return _failure("gh 调用缺少子命令")
-	if is_inside_tree():
-		await get_tree().process_frame
 	var args := PackedStringArray([str(arguments[0])])
 	if with_repo:
 		args.append("-R")
 		args.append(slug)
 	for index in range(1, arguments.size()):
 		args.append(str(arguments[index]))
-	var output: Array = []
-	var exit_code := OS.execute("gh", args, output, true)
+	var request := GhRequest.new()
+	request.start(args)
+	await request.completed
+	var exit_code := request.exit_code
 	var lines := PackedStringArray()
-	for line in output:
+	for line in request.output:
 		lines.append(str(line))
 	# gh 的 stdout 只有 JSON；stderr（警告 / 提示）不能混进来，否则 JSON.parse_string 会整段失败。
 	var joined := str(lines[0]).strip_edges() if lines.size() > 0 else ""
