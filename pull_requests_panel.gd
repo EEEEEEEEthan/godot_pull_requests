@@ -40,6 +40,8 @@ const _PR_ROW_SCENE := preload("pr_row.tscn")
 
 ## 交互锁定：确认框打开 / 切换、合并、关闭、Ready 进行中。列表刷新不占用这把锁。
 var _busy: bool = false
+const _Progress := preload("refresh_progress.gd")
+var _progress: _Progress
 var _refreshing := false
 var _refresh_token := 0
 ## 插件卸载或面板退出时置位，阻止 await 后继续执行破坏性 git。
@@ -111,6 +113,8 @@ func _exit_tree() -> void:
 ## 插件卸载或面板退出时调用：阻止后续破坏性 git，并断开确认框信号。
 func cancel_operations() -> void:
 	_cancelled = true
+	_refresh_token += 1
+	_close_progress()
 	_pending_action.clear()
 	if is_instance_valid(_settings_window) and _settings_window.visible:
 		_settings_window.hide()
@@ -135,7 +139,7 @@ func _yield_ui() -> bool:
 	return _still_alive()
 
 
-## 刷新中只锁刷新按钮；设置按钮始终可点——刷新途中也要能改 provider / token 并立刻生效。
+## 刷新时由模态窗口接管输入。
 func _sync_refresh_button() -> void:
 	var disabled := _busy or _refreshing
 	_refresh_button.disabled = disabled
@@ -427,7 +431,7 @@ func _has_newline(value: String) -> bool:
 
 
 ## 直接 OS.execute，不经 shell。
-func _execute(executable: String, arguments: PackedStringArray) -> Dictionary:
+static func _execute(executable: String, arguments: PackedStringArray) -> Dictionary:
 	var output: Array = []
 	var exit_code := OS.execute(executable, arguments, output, true)
 	var joined := "\n".join(output).strip_edges()
@@ -451,6 +455,33 @@ func _run_git(arguments: PackedStringArray) -> Dictionary:
 	var args := PackedStringArray(["-C", _project_dir()])
 	args.append_array(arguments)
 	return _execute("git", args)
+
+
+## 后台只运行进程，节点和 UI 都由主线程访问。
+class GitJob extends RefCounted:
+	signal completed
+	var task: int
+	var result: Dictionary
+
+	func run(command: Callable) -> void:
+		task = WorkerThreadPool.add_task(_work.bind(command))
+
+	func _work(command: Callable) -> void:
+		result = command.call()
+		_done.call_deferred()
+
+	func _done() -> void:
+		WorkerThreadPool.wait_for_task_completion(task)
+		completed.emit()
+
+
+func _git_async(arguments: PackedStringArray) -> Dictionary:
+	var args := PackedStringArray(["-C", _project_dir()])
+	args.append_array(arguments)
+	var job := GitJob.new()
+	job.run(_execute.bind("git", args))
+	await job.completed
+	return job.result
 
 
 func _clear_list_rows() -> void:
@@ -663,6 +694,36 @@ func _on_branch_item_selected(index: int) -> void:
 
 # ---- 列表刷新 ----
 
+func _show_progress(message: String, can_cancel: bool = false) -> void:
+	if not is_instance_valid(_progress):
+		_progress = _Progress.new()
+		var parent: Node = _settings_window if _settings_window.visible else EditorInterface.get_base_control()
+		parent.add_child(_progress)
+		_progress.cancelled.connect(_cancel_refresh)
+	_progress.stage(message, can_cancel)
+
+
+func _close_progress() -> void:
+	if is_instance_valid(_progress):
+		_progress.hide()
+		_progress.queue_free()
+	_progress = null
+
+
+func _cancel_refresh() -> void:
+	if not _refreshing:
+		return
+	_refresh_token += 1
+	_reset_refresh()
+
+
+func _reset_refresh() -> void:
+	_close_progress()
+	_refreshing = false
+	%RefreshIcon.rotation = 0.0
+	_sync_refresh_button()
+
+
 func _refresh_prs() -> void:
 	if _cancelled or _busy:
 		return
@@ -685,9 +746,13 @@ func _refresh_prs() -> void:
 			"error": "无法从 origin 解析仓库路径，请检查远程地址或设置里的项目路径",
 		})
 		return
-	await _load_repository_info()
+	_show_progress("1 / 3　正在读取仓库信息…", true)
+	if not await _yield_ui() or token != _refresh_token:
+		return
+	await _load_repository_info(token)
 	if _cancelled or token != _refresh_token:
 		return
+	_show_progress("2 / 3　正在获取打开的 %s…" % _pr_noun_plural(), true)
 	var result: Dictionary = await _api.list_open()
 	if not _still_alive() or token != _refresh_token:
 		return
@@ -696,11 +761,11 @@ func _refresh_prs() -> void:
 
 
 ## 默认分支与合并方式：只成功一次就缓存；失败不打断列表。
-func _load_repository_info() -> void:
+func _load_repository_info(token: int) -> void:
 	if _api == null:
 		return
 	var result: Dictionary = await _api.fetch_repository_info()
-	if not _still_alive():
+	if not _still_alive() or token != _refresh_token:
 		return
 	if bool(result.get("ok", false)):
 		var info: Dictionary = result.get("data", {})
@@ -731,7 +796,11 @@ func _resolve_default_branch_from_git() -> void:
 			_set_default_branch(from_ref)
 			_update_default_branch_button()
 			return
-	var shown := _run_git(PackedStringArray(["remote", "show", _REMOTE_ORIGIN]))
+	_show_progress("正在查询远端默认分支…")
+	var shown := await _git_async(PackedStringArray(["remote", "show", _REMOTE_ORIGIN]))
+	if not _still_alive():
+		return
+	_close_progress()
 	if shown["ok"]:
 		var from_show := _Provider.default_branch_from_remote_show(str(shown["output"]))
 		if not from_show.is_empty():
@@ -749,9 +818,10 @@ func _set_default_branch(branch: String) -> void:
 
 
 func _finish_refresh(result: Dictionary) -> void:
-	_refreshing = false
-	%RefreshIcon.rotation = 0.0
-	_sync_refresh_button()
+	_show_progress("3 / 3　正在更新列表…", true)
+	if not await _yield_ui() or result["token"] != _refresh_token:
+		return
+	_reset_refresh()
 	if not bool(result.get("ok", false)):
 		_empty_label.text = "加载失败"
 		_empty_label.visible = true
@@ -869,7 +939,9 @@ func checkout_default_branch() -> void:
 	if _busy or _cancelled or _refreshing:
 		return
 	if _default_branch.is_empty():
-		_resolve_default_branch_from_git()
+		await _resolve_default_branch_from_git()
+		if not _still_alive():
+			return
 	if _default_branch.is_empty():
 		_set_status("还没解析到默认分支（可点刷新重试，或手动从下拉里选）", true)
 		return
@@ -1158,10 +1230,13 @@ func _run_destructive_workspace_clean() -> bool:
 
 ## 执行一步 git；失败时写状态并解锁。面板已卸载时返回 false。
 func _run_git_step(arguments: PackedStringArray, failure_prefix: String) -> bool:
-	var result := _run_git(arguments)
+	var steps := {"fetch": "下载远端更新", "reset": "重置工作区", "clean": "清理工作区", "checkout": "检出文件"}
+	_show_progress("正在%s…" % steps.get(arguments[0], "更新工作区"))
+	var result := await _git_async(arguments)
 	if not _still_alive():
 		return false
 	if not result["ok"]:
+		_close_progress()
 		_set_status(failure_prefix + " 失败：" + str(result["error"]), true)
 		_set_busy(false)
 		return false
@@ -1169,6 +1244,7 @@ func _run_git_step(arguments: PackedStringArray, failure_prefix: String) -> bool
 
 
 func _finish_checkout_success(message: String) -> void:
+	_close_progress()
 	var fs := EditorInterface.get_resource_filesystem()
 	if fs != null:
 		fs.scan()
